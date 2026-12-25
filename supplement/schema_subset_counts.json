@@ -1,0 +1,14 @@
+{
+  "description": "Schema for diagnostic subset counts exported by scripts/evaluate.py",
+  "subset_counts": {
+    "total_dialogues": 0,
+    "total_turns": 0,
+    "speaker_switch": 0,
+    "speaker_same": 0,
+    "emotion_shift": 0,
+    "emotion_stable": 0,
+    "set_E_switch_and_shift": 0,
+    "short_le_3_words": 0,
+    "long_gt_3_words": 0
+  }
+}

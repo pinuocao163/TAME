@@ -1,0 +1,78 @@
+{
+  "seeds": [42, 43, 44, 45, 46],
+  "seeds_15": [42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56],
+  "defaults": {
+    "hidden_dim": 128,
+    "single_stream_hidden_dim": 256,
+    "n_heads": 8,
+    "num_experts": 8,
+    "dropout": 0.5,
+    "weight_decay": 1e-5,
+    "valid_ratio": 0.1,
+    "gamma_1": 1.0,
+    "gamma_2": 1.0,
+    "gamma_3": 1.0,
+    "lambda_dir": 1e-3,
+    "lambda_vib": 1e-7,
+    "lambda_ortho": 1e-3,
+    "lambda_bal": 1e-4,
+    "evidence_temp": 1.0,
+    "reliability_floor": 0.2,
+    "dense_single_width": 1167,
+    "dense_two_width": 518,
+    "ni_margin": 0.15,
+    "tost_margin": 0.10
+  },
+  "datasets": {
+    "IEMOCAP": {
+      "n_classes": 6,
+      "n_speakers": 2,
+      "batch_size": 16,
+      "epochs": 150,
+      "lr": 1e-4,
+      "temp": 1.0,
+      "class_weight": true,
+      "class_weights": [11.527776, 6.924920, 4.388217, 6.227232, 7.830179, 3.957763],
+      "default_feature_set": "sdt",
+      "pickle_name": "iemocap_multimodal_features.pkl",
+      "feature_dims": {
+        "sdt": {"text": 1024, "audio": 1582, "visual": 342},
+        "wavlm_clip": {"text": 1024, "audio": 1024, "visual": 768}
+      }
+    },
+    "MELD": {
+      "n_classes": 7,
+      "n_speakers": 9,
+      "batch_size": 8,
+      "epochs": 50,
+      "lr": 5e-6,
+      "temp": 8.0,
+      "class_weight": false,
+      "default_feature_set": "sdt",
+      "default_split": "MELD-F",
+      "pickle_name": "meld_multimodal_features.pkl",
+      "feature_dims": {
+        "sdt": {"text": 1024, "audio": 300, "visual": 342},
+        "wavlm_clip": {"text": 1024, "audio": 1024, "visual": 768}
+      }
+    },
+    "M3ED": {
+      "n_classes": 7,
+      "n_speakers": 9,
+      "batch_size": 8,
+      "epochs": 60,
+      "lr": 2e-5,
+      "temp": 4.0,
+      "class_weight": false,
+      "default_feature_set": "wavlm_clip",
+      "pickle_name": "m3ed_multimodal_features.pkl",
+      "series_split": {"train": 38, "valid": 7, "test": 11},
+      "alignment_tolerance_sec": 0.10,
+      "video_fps": 1.0,
+      "feature_dims": {
+        "wavlm_clip": {"text": 768, "audio": 1024, "visual": 768},
+        "affectdenseface": {"text": 768, "audio": 1024, "visual": 342}
+      }
+    }
+  }
+}

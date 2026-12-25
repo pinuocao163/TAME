@@ -1,0 +1,1466 @@
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class OrthogonalDecouplingLoss(nn.Module):
+    def __init__(self):
+        super().__init__()
+
+    def forward(self, x_shared, x_specific):
+        x_shared = x_shared.view(-1, x_shared.size(-1))
+        x_specific = x_specific.view(-1, x_specific.size(-1))
+        if x_shared.size(0) == 0:
+            return x_shared.new_tensor(0.0)
+        x_shared_norm = F.normalize(x_shared, p=2, dim=1)
+        x_specific_norm = F.normalize(x_specific, p=2, dim=1)
+        correlation_matrix = torch.matmul(x_shared_norm.t(), x_specific_norm)
+        return torch.norm(correlation_matrix, p='fro') / x_shared.size(0)
+
+
+class MaskedKLDivLoss(nn.Module):
+    def __init__(self, reliability_floor=0.2):
+        super().__init__()
+        self.loss = nn.KLDivLoss(reduction='none')
+        if not 0.0 <= reliability_floor <= 1.0:
+            raise ValueError('reliability_floor must be in [0, 1]')
+        self.reliability_floor = float(reliability_floor)
+
+    def forward(self, log_pred, target, mask, u_student=None, omega_mode='centered'):
+        mask_ = mask.view(-1, 1)
+        loss_elements = self.loss(log_pred * mask_, target * mask_)
+        loss_per_sample = loss_elements.sum(dim=-1)
+        if omega_mode == 'uniform':
+            weight = torch.ones_like(loss_per_sample)
+        elif u_student is not None:
+            u_detached = u_student.detach().squeeze(-1)
+            weight = torch.clamp(1.0 - u_detached, min=self.reliability_floor)
+            if omega_mode == 'permuted':
+                valid_idx = torch.nonzero(mask.view(-1) > 0, as_tuple=False).squeeze(-1)
+                if valid_idx.numel() > 1:
+                    perm = valid_idx[torch.randperm(valid_idx.numel(), device=weight.device)]
+                    weight = weight.clone()
+                    weight[valid_idx] = weight[perm]
+        else:
+            weight = torch.ones_like(loss_per_sample)
+        loss_per_sample = loss_per_sample * weight
+        denom = torch.sum(mask).clamp_min(1.0)
+        return torch.sum(loss_per_sample) / denom
+
+
+class MaskedEvidentialLoss(nn.Module):
+    def __init__(self, kl_weight=1.0):
+        super().__init__()
+        self.kl_weight = kl_weight
+
+    @staticmethod
+    def _kl_to_uniform(alpha):
+        num_classes = alpha.size(-1)
+        sum_alpha = alpha.sum(dim=-1, keepdim=True)
+        log_norm = torch.lgamma(sum_alpha) - torch.lgamma(alpha).sum(dim=-1, keepdim=True)
+        log_norm_uniform = -torch.lgamma(
+            torch.tensor(float(num_classes), device=alpha.device, dtype=alpha.dtype)
+        )
+        digamma_term = ((alpha - 1.0) * (torch.digamma(alpha) - torch.digamma(sum_alpha))).sum(
+            dim=-1, keepdim=True
+        )
+        return (log_norm + log_norm_uniform + digamma_term).squeeze(-1)
+
+    def forward(self, alpha, target, mask):
+        num_classes = alpha.size(-1)
+        target_one_hot = F.one_hot(target, num_classes=num_classes).to(alpha.dtype)
+        strength = alpha.sum(dim=-1, keepdim=True)
+        mean = alpha / strength
+        fit = ((target_one_hot - mean) ** 2).sum(dim=-1)
+        variance = (alpha * (strength - alpha) / (strength.pow(2) * (strength + 1.0))).sum(dim=-1)
+        adjusted_alpha = target_one_hot + (1.0 - target_one_hot) * alpha
+        kl = self._kl_to_uniform(adjusted_alpha)
+        valid = mask.view(-1).to(alpha.dtype)
+        return ((fit + variance + self.kl_weight * kl) * valid).sum() / valid.sum().clamp_min(1.0)
+
+
+class MaskedNLLLoss(nn.Module):
+    def __init__(self, weight=None):
+        super().__init__()
+        self.weight = weight
+        self.loss = nn.NLLLoss(weight=weight, reduction='sum')
+
+    def forward(self, pred, target, mask):
+        mask_ = mask.view(-1, 1)
+        if self.weight is None:
+            return self.loss(pred * mask_, target) / torch.sum(mask).clamp_min(1.0)
+        denom = torch.sum(self.weight[target] * mask_.squeeze()).clamp_min(1.0)
+        return self.loss(pred * mask_, target) / denom
+
+
+def gelu(x):
+    return 0.5 * x * (1.0 + torch.tanh(math.sqrt(2.0 / math.pi) * (x + 0.044715 * torch.pow(x, 3))))
+
+
+def compute_dispersion_score(logits, mode='centered', evidence_temp=1.0):
+    n_classes = logits.size(-1)
+    if mode == 'salt':
+        top2 = torch.topk(logits, k=min(2, n_classes), dim=-1).values
+        second = top2[..., -1:].expand_as(logits)
+        return 1.0 + F.softplus((logits - second) / evidence_temp)
+    if mode == 'uncentered':
+        return 1.0 + F.softplus(logits / evidence_temp)
+    centered = logits - logits.mean(dim=-1, keepdim=True)
+    return 1.0 + F.softplus(centered / evidence_temp)
+
+
+def matched_dense_width(budget_params, d_model):
+    return int(round((budget_params - 3 * d_model) / (2 * d_model + 1)))
+
+
+class PositionwiseFeedForward(nn.Module):
+    def __init__(self, d_model, d_ff, dropout=0.1, use_ln=True):
+        super().__init__()
+        self.w_1 = nn.Linear(d_model, d_ff)
+        self.w_2 = nn.Linear(d_ff, d_model)
+        self.use_ln = use_ln
+        self.layer_norm = nn.LayerNorm(d_model, eps=1e-6) if use_ln else nn.Identity()
+        self.dropout_1 = nn.Dropout(dropout)
+        self.dropout_2 = nn.Dropout(dropout)
+
+    def forward(self, u, shortcut=None):
+        if shortcut is None:
+            shortcut = u
+        inter = self.dropout_1(gelu(self.w_1(self.layer_norm(u))))
+        return self.dropout_2(self.w_2(inter)) + shortcut
+
+
+class ParallelExpert(nn.Module):
+    def __init__(self, d_model, d_ff, dropout=0.1, use_ln=True):
+        super().__init__()
+        self.ln_x = nn.LayerNorm(d_model, eps=1e-6) if use_ln else nn.Identity()
+        self.ln_h = nn.LayerNorm(d_model, eps=1e-6) if use_ln else nn.Identity()
+        self.b_k = nn.Linear(d_model, d_ff)
+        self.c_k = nn.Linear(d_model, d_ff)
+        self.w_2 = nn.Linear(d_ff, d_model)
+        self.dropout_1 = nn.Dropout(dropout)
+        self.dropout_2 = nn.Dropout(dropout)
+
+    def forward(self, x, h=None):
+        if h is None:
+            inter = self.b_k(self.ln_x(x))
+        else:
+            inter = self.b_k(self.ln_x(x)) + self.c_k(self.ln_h(h))
+        inter = self.dropout_1(gelu(inter))
+        return self.dropout_2(self.w_2(inter)) + x
+
+
+class ExpertInputConditioner(nn.Module):
+    def __init__(self, d_model, cond_type='additive', rank=7):
+        super().__init__()
+        self.cond_type = cond_type
+        if cond_type == 'dynamic':
+            self.gate = nn.Linear(2 * d_model, d_model)
+            nn.init.zeros_(self.gate.weight)
+            nn.init.zeros_(self.gate.bias)
+        elif cond_type == 'static_gate':
+            self.alpha = nn.Parameter(torch.zeros(d_model))
+        elif cond_type == 'rank7':
+            self.r1 = nn.Linear(d_model, rank, bias=False)
+            self.r2 = nn.Linear(rank, d_model, bias=False)
+        elif cond_type == 'film':
+            self.gamma = nn.Linear(d_model, d_model)
+            self.beta = nn.Linear(d_model, d_model)
+            nn.init.zeros_(self.gamma.weight)
+            nn.init.zeros_(self.gamma.bias)
+            nn.init.zeros_(self.beta.weight)
+            nn.init.zeros_(self.beta.bias)
+        elif cond_type not in ('additive', 'shortcut', 'parallel'):
+            raise ValueError(f'Unknown expert conditioning type: {cond_type}')
+
+    def forward(self, x, h):
+        if h is None:
+            return x
+        if self.cond_type in ('additive', 'shortcut', 'parallel'):
+            return x + h
+        if self.cond_type == 'dynamic':
+            g = torch.sigmoid(self.gate(torch.cat([x, h], dim=-1)))
+            return x + g * h
+        if self.cond_type == 'static_gate':
+            return x + torch.sigmoid(self.alpha) * h
+        if self.cond_type == 'rank7':
+            return x + self.r2(self.r1(h))
+        if self.cond_type == 'film':
+            return (1.0 + self.gamma(h)) * x + self.beta(h)
+        return x + h
+
+
+def build_causal_mask(seq_len, device):
+    return torch.triu(torch.ones(seq_len, seq_len, device=device, dtype=torch.bool), diagonal=1)
+
+
+def compute_topology_bias(
+    spk_idx,
+    w_spk,
+    w_dist,
+    bias_mode='both',
+    zero_diag=False,
+    permute_speakers=False,
+    perm_seed=None,
+    valid_mask=None,
+    bias_spk_idx=None,
+):
+    bsz, seq_len = spk_idx.shape
+    device = spk_idx.device
+    if bias_mode == 'none':
+        return spk_idx.new_zeros((bsz, seq_len, seq_len), dtype=torch.float32)
+
+    pos = torch.arange(seq_len, device=device).float()
+    dist_mat = torch.abs(pos.unsqueeze(0) - pos.unsqueeze(1)).unsqueeze(0).expand(bsz, seq_len, seq_len)
+
+    if bias_spk_idx is not None:
+        spk_for_bias = bias_spk_idx
+    elif permute_speakers:
+        spk_for_bias = spk_idx.clone()
+        gen = torch.Generator(device=device) if perm_seed is not None else None
+        if gen is not None:
+            gen.manual_seed(int(perm_seed))
+        for b in range(bsz):
+            if valid_mask is not None:
+                vidx = torch.nonzero(valid_mask[b], as_tuple=False).squeeze(-1)
+                if vidx.numel() > 1:
+                    perm = vidx[torch.randperm(vidx.numel(), device=device, generator=gen)]
+                    spk_for_bias[b, vidx] = spk_idx[b, perm]
+            else:
+                perm = torch.randperm(seq_len, device=device, generator=gen)
+                spk_for_bias[b] = spk_idx[b, perm]
+    else:
+        spk_for_bias = spk_idx
+
+    spk_mat = (spk_for_bias.unsqueeze(1) == spk_for_bias.unsqueeze(2)).float()
+    if zero_diag:
+        eye = torch.eye(seq_len, device=device).unsqueeze(0)
+        spk_mat = spk_mat * (1.0 - eye)
+
+    phi = torch.zeros((bsz, seq_len, seq_len), device=device, dtype=torch.float32)
+    if bias_mode in ('both', 'speaker'):
+        phi = phi + w_spk * spk_mat
+    if bias_mode in ('both', 'distance'):
+        phi = phi - w_dist * dist_mat
+    return phi
+
+
+class RelationalMoELayer(nn.Module):
+    def __init__(
+        self,
+        d_model,
+        d_ff,
+        num_experts,
+        dropout=0.1,
+        bottleneck_in_path=True,
+        placement='gate',
+        expert_cond='additive',
+        bias_mode='both',
+        zero_diag=False,
+        fixed_bias=False,
+        permute_speakers=False,
+        norm_policy='default',
+        sg_balance=False,
+        causal_mask=False,
+        logvar_max=10.0,
+        determ_bottleneck=False,
+        use_bottleneck=True,
+        ungrouped=False,
+        top_k=0,
+        router_summary=None,
+        expert_summary=None,
+        variant='tamed',
+        dense_single_width=1167,
+        dense_two_width=518,
+        separate_stage2=False,
+        h_scale=1.0,
+        learn_h_scale=False,
+    ):
+        super().__init__()
+        self.num_experts = num_experts
+        self.d_model = d_model
+        self.placement = placement
+        self.expert_cond = expert_cond
+        self.bias_mode = bias_mode
+        self.zero_diag = zero_diag
+        self.fixed_bias = fixed_bias
+        self.permute_speakers = permute_speakers
+        self.norm_policy = norm_policy
+        self.sg_balance = sg_balance
+        self.causal_mask = causal_mask
+        self.logvar_max = float(logvar_max)
+        self.determ_bottleneck = determ_bottleneck
+        self.use_bottleneck = use_bottleneck
+        self.ungrouped = ungrouped
+        self.top_k = int(top_k)
+        self.variant = variant
+        self.separate_stage2 = separate_stage2
+
+        if learn_h_scale:
+            self.h_scale = nn.Parameter(torch.tensor(float(h_scale)))
+        else:
+            self.register_buffer('h_scale', torch.tensor(float(h_scale)))
+
+        if router_summary is None:
+            self.router_summary = 'drop' if placement in ('input', 'onepass') else 'phi'
+        else:
+            self.router_summary = router_summary
+        if expert_summary is None:
+            if variant in ('dense_single', 'dense_two_path'):
+                self.expert_summary = 'phi'
+            else:
+                self.expert_summary = 'drop' if placement in ('gate', 'onepass') else 'phi'
+        else:
+            self.expert_summary = expert_summary
+
+        self._override_router_summary = None
+        self._override_expert_summary = None
+        self._override_mask_key_idx = None
+        self._override_block_cross_speaker = False
+        self._override_path_mass_mode = None
+        self._override_perturb_h = None
+
+        self.num_specific = num_experts // 2
+        self.num_shared = num_experts - self.num_specific
+        self.bottleneck_in_path = bottleneck_in_path
+
+        if norm_policy == 'both_ln':
+            self.router_ln = nn.LayerNorm(d_model, eps=1e-6)
+            expert_ln = True
+            self.shared_pre_ln = False
+        elif norm_policy == 'neither_ln':
+            self.router_ln = nn.Identity()
+            expert_ln = False
+            self.shared_pre_ln = False
+        elif norm_policy == 'shared_pre_ln':
+            self.router_ln = nn.Identity()
+            self.pre_ln_x = nn.LayerNorm(d_model, eps=1e-6)
+            self.pre_ln_h = nn.LayerNorm(d_model, eps=1e-6)
+            expert_ln = False
+            self.shared_pre_ln = True
+        else:
+            self.router_ln = nn.Identity()
+            expert_ln = True
+            self.shared_pre_ln = False
+
+        self.is_dense_single = variant == 'dense_single'
+        self.is_dense_two = variant == 'dense_two_path'
+        if self.is_dense_single:
+            self.dense_ffn = PositionwiseFeedForward(d_model, dense_single_width, dropout, use_ln=expert_ln)
+        elif self.is_dense_two:
+            self.dense_direct = PositionwiseFeedForward(d_model, dense_two_width, dropout, use_ln=expert_ln)
+            self.dense_bottleneck = PositionwiseFeedForward(d_model, dense_two_width, dropout, use_ln=expert_ln)
+        else:
+            if expert_cond == 'parallel':
+                self.experts = nn.ModuleList(
+                    [ParallelExpert(d_model, d_ff, dropout, use_ln=expert_ln) for _ in range(num_experts)]
+                )
+            else:
+                self.experts = nn.ModuleList(
+                    [PositionwiseFeedForward(d_model, d_ff, dropout, use_ln=expert_ln) for _ in range(num_experts)]
+                )
+
+        self.needs_conditioner = (
+            placement in ('input', 'joint')
+            or self.expert_summary != 'drop'
+            or self.is_dense_single
+            or self.is_dense_two
+        )
+        self.conditioner = ExpertInputConditioner(d_model, cond_type=expert_cond) if self.needs_conditioner else None
+
+        self.router_q = nn.Linear(d_model, d_model)
+        self.router_k = nn.Linear(d_model, d_model)
+        self.router_v = nn.Linear(d_model, d_model)
+
+        init_dist = math.log(math.expm1(0.1))
+        init_spk = math.log(math.expm1(1.0))
+        if fixed_bias:
+            self.register_buffer('raw_w_dist', torch.tensor(init_dist))
+            self.register_buffer('raw_w_spk', torch.tensor(init_spk))
+        else:
+            self.raw_w_dist = nn.Parameter(torch.tensor(init_dist))
+            self.raw_w_spk = nn.Parameter(torch.tensor(init_spk))
+
+        if separate_stage2:
+            self.expert_q = nn.Linear(d_model, d_model)
+            self.expert_k = nn.Linear(d_model, d_model)
+            self.expert_v = nn.Linear(d_model, d_model)
+            self.expert_q.load_state_dict(self.router_q.state_dict())
+            self.expert_k.load_state_dict(self.router_k.state_dict())
+            self.expert_v.load_state_dict(self.router_v.state_dict())
+            if fixed_bias:
+                self.register_buffer('expert_raw_w_dist', torch.tensor(init_dist))
+                self.register_buffer('expert_raw_w_spk', torch.tensor(init_spk))
+            else:
+                self.expert_raw_w_dist = nn.Parameter(self.raw_w_dist.detach().clone())
+                self.expert_raw_w_spk = nn.Parameter(self.raw_w_spk.detach().clone())
+        else:
+            self.expert_q = None
+            self.expert_k = None
+            self.expert_v = None
+            self.expert_raw_w_dist = None
+            self.expert_raw_w_spk = None
+
+        self.router_out = None if (self.is_dense_single or self.is_dense_two) else nn.Linear(d_model, num_experts)
+        if self.use_bottleneck and not (self.ungrouped or self.is_dense_single):
+            self.vib_mu = nn.Linear(d_model, d_model)
+            self.vib_logvar = nn.Linear(d_model, d_model)
+        else:
+            self.vib_mu = None
+            self.vib_logvar = None
+        self.ortho_loss = OrthogonalDecouplingLoss()
+
+        self.last_x = None
+        self.last_attn_phi = None
+        self.last_attn_zero = None
+        self.last_h_phi = None
+        self.last_h_zero = None
+        self.last_v = None
+        self.last_expert_weights = None
+        self.last_shared_pre_bottleneck = None
+        self.last_shared_post_bottleneck = None
+
+    def set_ablation_override(
+        self,
+        router_summary=None,
+        expert_summary=None,
+        mask_key_idx=None,
+        block_cross_speaker=False,
+        path_mass_mode=None,
+        perturb_h=None,
+    ):
+        self._override_router_summary = router_summary
+        self._override_expert_summary = expert_summary
+        self._override_mask_key_idx = mask_key_idx
+        self._override_block_cross_speaker = block_cross_speaker
+        self._override_path_mass_mode = path_mass_mode
+        self._override_perturb_h = perturb_h
+
+    def clear_ablation_override(self):
+        self.set_ablation_override()
+
+    def _compute_attn_summary(
+        self,
+        q,
+        k,
+        v,
+        valid_mask,
+        spk_idx,
+        raw_w_spk,
+        raw_w_dist,
+        use_bias=True,
+        bias_spk_idx=None,
+    ):
+        bsz, seq_len, dim = q.shape
+        scores = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(dim)
+        if use_bias and self.bias_mode != 'none':
+            w_dist = F.softplus(raw_w_dist)
+            w_spk = F.softplus(raw_w_spk)
+            phi = compute_topology_bias(
+                spk_idx,
+                w_spk,
+                w_dist,
+                bias_mode=self.bias_mode,
+                zero_diag=self.zero_diag,
+                permute_speakers=self.permute_speakers,
+                valid_mask=valid_mask,
+                bias_spk_idx=bias_spk_idx,
+            )
+            scores = scores + phi
+
+        key_mask = ~valid_mask.unsqueeze(1).expand(bsz, seq_len, seq_len)
+        if self.causal_mask:
+            key_mask = key_mask | build_causal_mask(seq_len, q.device).unsqueeze(0)
+        if self._override_block_cross_speaker:
+            cross_spk = spk_idx.unsqueeze(2) != spk_idx.unsqueeze(1)
+            eye = torch.eye(seq_len, device=q.device, dtype=torch.bool).unsqueeze(0)
+            key_mask = key_mask | (cross_spk & ~eye)
+        if self._override_mask_key_idx is not None:
+            idx = self._override_mask_key_idx
+            if isinstance(idx, int):
+                if 0 <= idx < seq_len:
+                    key_mask = key_mask.clone()
+                    key_mask[:, :, idx] = True
+            elif isinstance(idx, torch.Tensor):
+                key_mask = key_mask.clone()
+                for b in range(bsz):
+                    for i in range(seq_len):
+                        j = int(idx[b, i].item())
+                        if 0 <= j < seq_len:
+                            key_mask[b, i, j] = True
+
+        all_masked = key_mask.all(dim=-1, keepdim=True)
+        if all_masked.any():
+            eye = torch.eye(seq_len, device=q.device, dtype=torch.bool).unsqueeze(0)
+            key_mask = torch.where(all_masked, ~eye, key_mask)
+
+        scores = scores.masked_fill(key_mask, -1e10)
+        attn_weights = F.softmax(scores, dim=-1)
+        ctx = torch.matmul(attn_weights, v)
+        return ctx, attn_weights
+
+    def _select_summary(self, kind, h_phi, h_zero, valid_mask):
+        if kind == 'drop':
+            return None
+        if kind == 'phi':
+            return h_phi
+        if kind == 'zero':
+            return h_zero
+        if kind == 'mean':
+            valid_f = valid_mask.unsqueeze(-1).to(h_phi.dtype)
+            mean_h = (h_phi * valid_f).sum(dim=1, keepdim=True) / valid_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+            return mean_h.expand_as(h_phi)
+        if kind == 'resample':
+            bsz = h_phi.size(0)
+            out = h_phi.clone()
+            for b in range(bsz):
+                vidx = torch.nonzero(valid_mask[b], as_tuple=False).squeeze(-1)
+                if vidx.numel() > 1:
+                    perm = vidx[torch.randperm(vidx.numel(), device=h_phi.device)]
+                    out[b, vidx] = h_phi[b, perm]
+            return out
+        return h_phi
+
+    def _apply_topk(self, logits):
+        if self.top_k <= 0 or self.top_k >= self.num_experts:
+            return F.softmax(logits, dim=-1)
+        if self.ungrouped:
+            vals, idx = torch.topk(logits, self.top_k, dim=-1)
+            probs = torch.zeros_like(logits)
+            probs.scatter_(-1, idx, F.softmax(vals, dim=-1))
+            return probs
+        k_each = max(1, min(self.top_k, self.num_specific))
+        probs = torch.zeros_like(logits)
+        d_logits = logits[..., :self.num_specific]
+        b_logits = logits[..., self.num_specific:]
+        dv, di = torch.topk(d_logits, k_each, dim=-1)
+        bv, bi = torch.topk(b_logits, k_each, dim=-1)
+        probs_d = torch.zeros_like(d_logits).scatter_(-1, di, F.softmax(dv, dim=-1))
+        probs_b = torch.zeros_like(b_logits).scatter_(-1, bi, F.softmax(bv, dim=-1))
+        full_p = F.softmax(logits, dim=-1)
+        m_d = full_p[..., :self.num_specific].sum(dim=-1, keepdim=True)
+        m_b = full_p[..., self.num_specific:].sum(dim=-1, keepdim=True)
+        probs[..., :self.num_specific] = m_d * probs_d
+        probs[..., self.num_specific:] = m_b * probs_b
+        return probs
+
+    def _apply_path_mass_swap(self, w_phi, w_zero):
+        mode = self._override_path_mass_mode
+        if mode is None or self.ungrouped:
+            return w_phi
+        eps = 1e-12
+        d = self.num_specific
+        m_d_phi = w_phi[..., :d].sum(dim=-1, keepdim=True)
+        m_b_phi = w_phi[..., d:].sum(dim=-1, keepdim=True)
+        q_d_phi = w_phi[..., :d] / m_d_phi.clamp_min(eps)
+        q_b_phi = w_phi[..., d:] / m_b_phi.clamp_min(eps)
+        m_d_zero = w_zero[..., :d].sum(dim=-1, keepdim=True)
+        m_b_zero = w_zero[..., d:].sum(dim=-1, keepdim=True)
+        q_d_zero = w_zero[..., :d] / m_d_zero.clamp_min(eps)
+        q_b_zero = w_zero[..., d:] / m_b_zero.clamp_min(eps)
+        if mode == 'm_from_phi_q_from_zero':
+            return torch.cat([m_d_phi * q_d_zero, m_b_phi * q_b_zero], dim=-1)
+        if mode == 'q_from_phi_m_from_zero':
+            return torch.cat([m_d_zero * q_d_phi, m_b_zero * q_b_phi], dim=-1)
+        return w_phi
+
+    def forward(self, x, spk_idx, valid_mask, bias_spk_idx=None, expert_x=None):
+        ex = x if expert_x is None else expert_x
+        r_kind = self._override_router_summary if self._override_router_summary is not None else self.router_summary
+        e_kind = self._override_expert_summary if self._override_expert_summary is not None else self.expert_summary
+
+        r_need_phi = r_kind in ('phi', 'mean', 'resample') or self._override_path_mass_mode is not None
+        r_need_zero = r_kind == 'zero' or self._override_path_mass_mode is not None
+        e_need_phi = e_kind in ('phi', 'mean', 'resample')
+        e_need_zero = e_kind == 'zero'
+
+        h_r_phi = h_r_zero = attn_phi = attn_zero = v_proj = None
+        if self.separate_stage2:
+            if r_need_phi or r_need_zero:
+                rq = self.router_q(x)
+                rk = self.router_k(x)
+                v_proj = self.router_v(x)
+                if r_need_phi:
+                    h_r_phi, attn_phi = self._compute_attn_summary(
+                        rq, rk, v_proj, valid_mask, spk_idx,
+                        self.raw_w_spk, self.raw_w_dist, use_bias=True, bias_spk_idx=bias_spk_idx,
+                    )
+                if r_need_zero:
+                    h_r_zero, attn_zero = self._compute_attn_summary(
+                        rq, rk, v_proj, valid_mask, spk_idx,
+                        self.raw_w_spk, self.raw_w_dist, use_bias=False, bias_spk_idx=bias_spk_idx,
+                    )
+            h_e_phi = h_e_zero = None
+            if e_need_phi or e_need_zero:
+                eq = self.expert_q(x)
+                ek = self.expert_k(x)
+                ev = self.expert_v(x)
+                if e_need_phi:
+                    h_e_phi, _ = self._compute_attn_summary(
+                        eq, ek, ev, valid_mask, spk_idx,
+                        self.expert_raw_w_spk, self.expert_raw_w_dist, use_bias=True, bias_spk_idx=bias_spk_idx,
+                    )
+                if e_need_zero:
+                    h_e_zero, _ = self._compute_attn_summary(
+                        eq, ek, ev, valid_mask, spk_idx,
+                        self.expert_raw_w_spk, self.expert_raw_w_dist, use_bias=False, bias_spk_idx=bias_spk_idx,
+                    )
+        else:
+            need_phi = r_need_phi or e_need_phi
+            need_zero = r_need_zero or e_need_zero
+            if need_phi or need_zero:
+                rq = self.router_q(x)
+                rk = self.router_k(x)
+                v_proj = self.router_v(x)
+                if need_phi:
+                    h_r_phi, attn_phi = self._compute_attn_summary(
+                        rq, rk, v_proj, valid_mask, spk_idx,
+                        self.raw_w_spk, self.raw_w_dist, use_bias=True, bias_spk_idx=bias_spk_idx,
+                    )
+                if need_zero:
+                    h_r_zero, attn_zero = self._compute_attn_summary(
+                        rq, rk, v_proj, valid_mask, spk_idx,
+                        self.raw_w_spk, self.raw_w_dist, use_bias=False, bias_spk_idx=bias_spk_idx,
+                    )
+            h_e_phi = h_r_phi
+            h_e_zero = h_r_zero
+
+        self.last_x = x.detach()
+        self.last_attn_phi = attn_phi.detach() if attn_phi is not None else None
+        self.last_attn_zero = attn_zero.detach() if attn_zero is not None else None
+        self.last_h_phi = h_r_phi.detach() if h_r_phi is not None else None
+        self.last_h_zero = h_r_zero.detach() if h_r_zero is not None else None
+        self.last_v = v_proj.detach() if v_proj is not None else None
+
+        h_r = self._select_summary(r_kind, h_r_phi, h_r_zero, valid_mask)
+        h_e = self._select_summary(e_kind, h_e_phi, h_e_zero, valid_mask)
+
+        if self._override_perturb_h is not None:
+            if h_r is not None:
+                h_r = h_r + self._override_perturb_h
+            if h_e is not None:
+                h_e = h_e + self._override_perturb_h
+
+        scale = self.h_scale
+        if h_r is not None:
+            h_r = scale * h_r
+        if h_e is not None:
+            h_e = scale * h_e
+
+        valid_float = valid_mask.unsqueeze(-1).to(x.dtype)
+        valid_count = valid_float.sum().clamp_min(1.0)
+
+        if self.is_dense_single or self.is_dense_two:
+            if self.shared_pre_ln:
+                u_e = self.pre_ln_x(ex) + (self.pre_ln_h(h_e) if h_e is not None else 0.0)
+            else:
+                u_e = self.conditioner(ex, h_e) if (self.conditioner is not None and h_e is not None) else ex
+            if self.is_dense_single:
+                out = self.dense_ffn(u_e, shortcut=ex)
+                zero = x.new_tensor(0.0)
+                return out, zero, zero, zero
+            direct_out = 0.5 * self.dense_direct(u_e, shortcut=ex)
+            shared_out = 0.5 * self.dense_bottleneck(u_e, shortcut=ex)
+            if self.use_bottleneck and self.vib_mu is not None:
+                mu = self.vib_mu(shared_out)
+                logvar = torch.clamp(self.vib_logvar(shared_out), min=-15.0, max=self.logvar_max)
+                if self.training and not self.determ_bottleneck:
+                    z_shared = mu + torch.randn_like(logvar) * torch.exp(0.5 * logvar)
+                else:
+                    z_shared = mu
+                vib_terms = (1.0 + logvar - mu.pow(2) - torch.exp(logvar)) * valid_float
+                vib_loss = -0.5 * torch.sum(vib_terms) / valid_count
+                mi_loss = self.ortho_loss(z_shared[valid_mask], direct_out[valid_mask])
+                out = direct_out + (z_shared if self.bottleneck_in_path else shared_out)
+            else:
+                out = direct_out + shared_out
+                vib_loss = x.new_tensor(0.0)
+                mi_loss = x.new_tensor(0.0)
+            return out, x.new_tensor(0.0), vib_loss, mi_loss
+
+        if self.shared_pre_ln:
+            r_in = self.pre_ln_x(x) + (self.pre_ln_h(h_r) if h_r is not None else 0.0)
+        else:
+            r_in = x + h_r if h_r is not None else x
+        gate_logits = self.router_out(self.router_ln(r_in))
+        expert_weights = self._apply_topk(gate_logits)
+
+        if self._override_path_mass_mode is not None and h_r_zero is not None:
+            h_zero_s = scale * h_r_zero
+            r_zero_in = (self.pre_ln_x(x) + self.pre_ln_h(h_zero_s)) if self.shared_pre_ln else (x + h_zero_s)
+            w_zero = self._apply_topk(self.router_out(self.router_ln(r_zero_in)))
+            expert_weights = self._apply_path_mass_swap(expert_weights, w_zero)
+
+        expert_weights = expert_weights * valid_float
+        self.last_expert_weights = expert_weights.detach()
+
+        if self.sg_balance and h_r is not None:
+            if self.shared_pre_ln:
+                r_bal_in = self.pre_ln_x(x) + self.pre_ln_h(h_r.detach())
+            else:
+                r_bal_in = x + h_r.detach()
+            bal_weights = self._apply_topk(self.router_out(self.router_ln(r_bal_in))) * valid_float
+        else:
+            bal_weights = expert_weights
+        importance = bal_weights.sum(dim=(0, 1))
+        importance = importance / (importance.sum() + 1e-9)
+        moe_balance_loss = self.num_experts * torch.sum(importance ** 2) - 1.0
+
+        if self.shared_pre_ln:
+            u_e = self.pre_ln_x(ex) + (self.pre_ln_h(h_e) if h_e is not None else 0.0)
+        elif self.conditioner is not None and h_e is not None:
+            u_e = self.conditioner(ex, h_e)
+        else:
+            u_e = ex
+        shortcut = (ex + h_e) if (self.expert_cond == 'shortcut' and h_e is not None) else ex
+
+        specific_out = torch.zeros_like(ex)
+        shared_out = torch.zeros_like(ex)
+        for i, expert in enumerate(self.experts):
+            if self.expert_cond == 'parallel':
+                e_out = expert(ex, h_e)
+            else:
+                e_out = expert(u_e, shortcut=shortcut)
+            weighted_e_out = expert_weights[:, :, i].unsqueeze(-1) * e_out
+            if self.ungrouped or i < self.num_specific:
+                specific_out = specific_out + weighted_e_out
+            else:
+                shared_out = shared_out + weighted_e_out
+
+        if self.ungrouped or not self.use_bottleneck or self.vib_mu is None:
+            out = specific_out + shared_out
+            vib_loss = x.new_tensor(0.0)
+            mi_loss = x.new_tensor(0.0)
+            self.last_shared_pre_bottleneck = shared_out.detach()
+            self.last_shared_post_bottleneck = shared_out.detach()
+        else:
+            mu = self.vib_mu(shared_out)
+            logvar = torch.clamp(self.vib_logvar(shared_out), min=-15.0, max=self.logvar_max)
+            if self.training and not self.determ_bottleneck:
+                z_shared = mu + torch.randn_like(logvar) * torch.exp(0.5 * logvar)
+            else:
+                z_shared = mu
+            self.last_shared_pre_bottleneck = shared_out.detach()
+            self.last_shared_post_bottleneck = z_shared.detach()
+            out = specific_out + (z_shared if self.bottleneck_in_path else shared_out)
+            vib_terms = (1.0 + logvar - mu.pow(2) - torch.exp(logvar)) * valid_float
+            vib_loss = -0.5 * torch.sum(vib_terms) / valid_count
+            mi_loss = self.ortho_loss(z_shared[valid_mask], specific_out[valid_mask])
+
+        return out, moe_balance_loss, vib_loss, mi_loss
+
+
+class CrossModalAttention(nn.Module):
+    def __init__(
+        self,
+        head_count,
+        model_dim,
+        dropout=0.1,
+        causal_mask=False,
+        stage1_bias=False,
+        stage1_summary='phi',
+        zero_diag=False,
+        fixed_bias=False,
+        permute_speakers=False,
+        local_stage1=False,
+    ):
+        assert model_dim % head_count == 0
+        super().__init__()
+        self.dim_per_head = model_dim // head_count
+        self.model_dim = model_dim
+        self.head_count = head_count
+        self.causal_mask = causal_mask
+        self.stage1_bias = stage1_bias
+        self.stage1_summary = stage1_summary
+        self.zero_diag = zero_diag
+        self.permute_speakers = permute_speakers
+        self.local_stage1 = local_stage1
+        self._override_stage1_summary = None
+
+        self.linear_k = nn.Linear(model_dim, head_count * self.dim_per_head)
+        self.linear_v = nn.Linear(model_dim, head_count * self.dim_per_head)
+        self.linear_q = nn.Linear(model_dim, head_count * self.dim_per_head)
+        self.softmax = nn.Softmax(dim=-1)
+        self.dropout = nn.Dropout(dropout)
+        self.linear = nn.Linear(model_dim, model_dim)
+
+        if stage1_bias:
+            init_dist = math.log(math.expm1(0.1))
+            init_spk = math.log(math.expm1(1.0))
+            if fixed_bias:
+                self.register_buffer('raw_w_dist', torch.tensor(init_dist))
+                self.register_buffer('raw_w_spk', torch.tensor(init_spk))
+            else:
+                self.raw_w_dist = nn.Parameter(torch.tensor(init_dist))
+                self.raw_w_spk = nn.Parameter(torch.tensor(init_spk))
+
+    def set_stage1_override(self, stage1_summary=None):
+        self._override_stage1_summary = stage1_summary
+
+    def forward(self, key, value, query, mask=None, spk_idx=None, bias_spk_idx=None):
+        batch_size = key.size(0)
+        seq_len = key.size(1)
+        dim_per_head = self.dim_per_head
+        head_count = self.head_count
+
+        key = self.linear_k(key).view(batch_size, -1, head_count, dim_per_head).transpose(1, 2)
+        value = self.linear_v(value).view(batch_size, -1, head_count, dim_per_head).transpose(1, 2)
+        query = self.linear_q(query).view(batch_size, -1, head_count, dim_per_head).transpose(1, 2)
+
+        query = query / math.sqrt(dim_per_head)
+        scores = torch.matmul(query, key.transpose(2, 3))
+
+        s1_mode = self._override_stage1_summary if self._override_stage1_summary is not None else self.stage1_summary
+        if self.stage1_bias and s1_mode == 'phi' and spk_idx is not None:
+            valid_mask = ~mask.squeeze(1) if mask is not None else None
+            phi = compute_topology_bias(
+                spk_idx,
+                F.softplus(self.raw_w_spk),
+                F.softplus(self.raw_w_dist),
+                bias_mode='both',
+                zero_diag=self.zero_diag,
+                permute_speakers=self.permute_speakers,
+                valid_mask=valid_mask,
+                bias_spk_idx=bias_spk_idx,
+            )
+            scores = scores + phi.unsqueeze(1)
+
+        if self.local_stage1:
+            local_mask = ~torch.eye(seq_len, device=scores.device, dtype=torch.bool).view(1, 1, seq_len, seq_len)
+            scores = scores.masked_fill(local_mask, -1e10)
+        elif mask is not None:
+            attn_mask = mask.unsqueeze(1).expand_as(scores)
+            if self.causal_mask:
+                causal = build_causal_mask(seq_len, scores.device).view(1, 1, seq_len, seq_len)
+                attn_mask = attn_mask | causal
+            scores = scores.masked_fill(attn_mask, -1e10)
+        elif self.causal_mask:
+            causal = build_causal_mask(seq_len, scores.device).view(1, 1, seq_len, seq_len)
+            scores = scores.masked_fill(causal, -1e10)
+
+        attn = self.softmax(scores)
+        drop_attn = self.dropout(attn)
+        context = torch.matmul(drop_attn, value).transpose(1, 2).contiguous().view(
+            batch_size, -1, head_count * dim_per_head
+        )
+        return self.linear(context)
+
+
+class PositionalEncoding(nn.Module):
+    def __init__(self, dim, max_len=512):
+        super().__init__()
+        pe = torch.zeros(max_len, dim)
+        position = torch.arange(0, max_len).unsqueeze(1)
+        div_term = torch.exp(torch.arange(0, dim, 2, dtype=torch.float) * -(math.log(10000.0) / dim))
+        pe[:, 0::2] = torch.sin(position.float() * div_term)
+        pe[:, 1::2] = torch.cos(position.float() * div_term)
+        self.register_buffer('pe', pe.unsqueeze(0))
+
+    def forward(self, x, speaker_emb):
+        return x + self.pe[:, :x.size(1)] + speaker_emb
+
+
+class MoEEncoderLayer(nn.Module):
+    def __init__(self, d_model, heads, d_ff, num_experts, dropout, **moe_kwargs):
+        super().__init__()
+        causal_mask = moe_kwargs.get('causal_mask', False)
+        stage1_bias = moe_kwargs.pop('stage1_bias', False)
+        stage1_summary = moe_kwargs.pop('stage1_summary', 'phi')
+        local_stage1 = moe_kwargs.pop('local_stage1', False)
+        self.context_free_experts = moe_kwargs.pop('context_free_experts', False)
+        self.self_attn = CrossModalAttention(
+            heads,
+            d_model,
+            dropout=dropout,
+            causal_mask=causal_mask,
+            stage1_bias=stage1_bias,
+            stage1_summary=stage1_summary,
+            zero_diag=moe_kwargs.get('zero_diag', False),
+            fixed_bias=moe_kwargs.get('fixed_bias', False),
+            permute_speakers=moe_kwargs.get('permute_speakers', False),
+            local_stage1=local_stage1,
+        )
+        self.moe_layer = RelationalMoELayer(d_model, d_ff, num_experts, dropout, **moe_kwargs)
+        self.layer_norm = nn.LayerNorm(d_model, eps=1e-6)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, layer_idx, inputs_a, inputs_b, mask, spk_idx, bias_spk_idx=None):
+        valid_mask = ~mask
+        if layer_idx != 0:
+            inputs_b = self.layer_norm(inputs_b)
+        mask_2d = mask.unsqueeze(1)
+        if inputs_a.equal(inputs_b):
+            context = self.self_attn(
+                inputs_b, inputs_b, inputs_b, mask=mask_2d, spk_idx=spk_idx, bias_spk_idx=bias_spk_idx
+            )
+        else:
+            context = self.self_attn(
+                inputs_a, inputs_a, inputs_b, mask=mask_2d, spk_idx=spk_idx, bias_spk_idx=bias_spk_idx
+            )
+        out = self.dropout(context) + inputs_b
+        expert_x = inputs_b if self.context_free_experts else None
+        return self.moe_layer(out, spk_idx, valid_mask, bias_spk_idx=bias_spk_idx, expert_x=expert_x)
+
+
+class MoEEncoder(nn.Module):
+    def __init__(self, d_model, d_ff, heads, layers, num_experts=8, dropout=0.1, **moe_kwargs):
+        super().__init__()
+        self.d_model = d_model
+        self.layers = layers
+        self.pos_emb = PositionalEncoding(d_model)
+        self.moe_inter = nn.ModuleList(
+            [MoEEncoderLayer(d_model, heads, d_ff, num_experts, dropout, **dict(moe_kwargs)) for _ in range(layers)]
+        )
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x_a, x_b, mask, speaker_emb, spk_idx, bias_spk_idx=None):
+        t_balance = t_vib = t_mi = x_b.new_tensor(0.0)
+        if x_a.equal(x_b):
+            x_b = self.dropout(self.pos_emb(x_b, speaker_emb))
+            for i in range(self.layers):
+                x_b, bal, vib, mi = self.moe_inter[i](i, x_b, x_b, mask.eq(0), spk_idx, bias_spk_idx=bias_spk_idx)
+                t_balance = t_balance + bal
+                t_vib = t_vib + vib
+                t_mi = t_mi + mi
+        else:
+            x_a = self.dropout(self.pos_emb(x_a, speaker_emb))
+            x_b = self.dropout(self.pos_emb(x_b, speaker_emb))
+            for i in range(self.layers):
+                x_b, bal, vib, mi = self.moe_inter[i](i, x_a, x_b, mask.eq(0), spk_idx, bias_spk_idx=bias_spk_idx)
+                t_balance = t_balance + bal
+                t_vib = t_vib + vib
+                t_mi = t_mi + mi
+        return x_b, t_balance, t_vib, t_mi
+
+
+class UnimodalGatedFusion(nn.Module):
+    def __init__(self, hidden_size, dataset):
+        super().__init__()
+        self.fc = nn.Linear(hidden_size, hidden_size, bias=False)
+        if dataset == 'MELD':
+            self.fc.weight.data.copy_(torch.eye(hidden_size, hidden_size))
+            self.fc.weight.requires_grad = False
+
+    def forward(self, a):
+        return torch.sigmoid(self.fc(a)) * a
+
+
+class MultimodalGatedFusion(nn.Module):
+    def __init__(
+        self,
+        hidden_size,
+        fusion_bias_mode='none',
+        fusion_summary=None,
+        zero_diag=False,
+        fixed_bias=False,
+        permute_speakers=False,
+        causal_mask=False,
+    ):
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.fc = nn.Linear(hidden_size, hidden_size, bias=False)
+        self.softmax = nn.Softmax(dim=-2)
+        self.fusion_bias_mode = fusion_bias_mode
+        if fusion_summary is not None:
+            self.fusion_summary = fusion_summary
+        elif fusion_bias_mode == 'phi':
+            self.fusion_summary = 'phi'
+        elif fusion_bias_mode == 'zero':
+            self.fusion_summary = 'zero'
+        else:
+            self.fusion_summary = 'drop'
+        self.zero_diag = zero_diag
+        self.fixed_bias = fixed_bias
+        self.permute_speakers = permute_speakers
+        self.causal_mask = causal_mask
+        self._override_fusion_summary = None
+
+        if fusion_bias_mode != 'none':
+            self.bias_q = nn.Linear(hidden_size, hidden_size)
+            self.bias_k = nn.Linear(hidden_size, hidden_size)
+            self.bias_v = nn.Linear(hidden_size, hidden_size)
+            self.bias_out = nn.Linear(hidden_size, hidden_size, bias=False)
+            nn.init.zeros_(self.bias_out.weight)
+            init_dist = math.log(math.expm1(0.1))
+            init_spk = math.log(math.expm1(1.0))
+            if fixed_bias:
+                self.register_buffer('raw_w_dist', torch.tensor(init_dist))
+                self.register_buffer('raw_w_spk', torch.tensor(init_spk))
+            else:
+                self.raw_w_dist = nn.Parameter(torch.tensor(init_dist))
+                self.raw_w_spk = nn.Parameter(torch.tensor(init_spk))
+
+    def set_fusion_override(self, fusion_summary=None):
+        self._override_fusion_summary = fusion_summary
+
+    def _compute_fusion_bias(self, view_tensor, spk_idx, valid_mask, use_bias, bias_spk_idx=None):
+        bsz, seq_len, dim = view_tensor.shape
+        q = self.bias_q(view_tensor)
+        k = self.bias_k(view_tensor)
+        v = self.bias_v(view_tensor)
+        scores = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(dim)
+        if use_bias and spk_idx is not None:
+            phi = compute_topology_bias(
+                spk_idx,
+                F.softplus(self.raw_w_spk),
+                F.softplus(self.raw_w_dist),
+                bias_mode='both',
+                zero_diag=self.zero_diag,
+                permute_speakers=self.permute_speakers,
+                valid_mask=valid_mask,
+                bias_spk_idx=bias_spk_idx,
+            )
+            scores = scores + phi
+        key_mask = ~valid_mask.unsqueeze(1).expand(bsz, seq_len, seq_len)
+        if self.causal_mask:
+            key_mask = key_mask | build_causal_mask(seq_len, q.device).unsqueeze(0)
+        all_masked = key_mask.all(dim=-1, keepdim=True)
+        if all_masked.any():
+            eye = torch.eye(seq_len, device=q.device, dtype=torch.bool).unsqueeze(0)
+            key_mask = torch.where(all_masked, ~eye, key_mask)
+        scores = scores.masked_fill(key_mask, -1e10)
+        attn = F.softmax(scores, dim=-1)
+        return self.bias_out(torch.matmul(attn, v))
+
+    def forward(self, a, b, c, spk_idx=None, valid_mask=None, bias_spk_idx=None):
+        utters = torch.cat([a.unsqueeze(-2), b.unsqueeze(-2), c.unsqueeze(-2)], dim=-2)
+        utters_fc = torch.cat(
+            [self.fc(a).unsqueeze(-2), self.fc(b).unsqueeze(-2), self.fc(c).unsqueeze(-2)],
+            dim=-2,
+        )
+        mode = self._override_fusion_summary if self._override_fusion_summary is not None else self.fusion_summary
+        if self.fusion_bias_mode != 'none' and mode in ('phi', 'zero') and valid_mask is not None:
+            use_bias = mode == 'phi'
+            shift_a = self._compute_fusion_bias(a, spk_idx, valid_mask, use_bias, bias_spk_idx=bias_spk_idx)
+            shift_b = self._compute_fusion_bias(b, spk_idx, valid_mask, use_bias, bias_spk_idx=bias_spk_idx)
+            shift_c = self._compute_fusion_bias(c, spk_idx, valid_mask, use_bias, bias_spk_idx=bias_spk_idx)
+            utters_fc = utters_fc + torch.cat(
+                [shift_a.unsqueeze(-2), shift_b.unsqueeze(-2), shift_c.unsqueeze(-2)],
+                dim=-2,
+            )
+        utters_softmax = self.softmax(utters_fc)
+        return torch.sum(utters_softmax * utters, dim=-2, keepdim=False)
+
+
+class TAMEDModel(nn.Module):
+    def __init__(
+        self,
+        dataset,
+        temp,
+        d_text,
+        d_visual,
+        d_audio,
+        n_heads,
+        n_classes,
+        hidden_dim,
+        n_speakers,
+        dropout,
+        num_experts=8,
+        evidence_temp=1.0,
+        bottleneck_in_path=True,
+        center_evidence=True,
+        placement='gate',
+        expert_cond='additive',
+        bias_mode='both',
+        zero_diag=False,
+        fixed_bias=False,
+        permute_speakers=False,
+        stage1_bias=False,
+        stage1_summary='phi',
+        norm_policy='default',
+        sg_balance=False,
+        causal_mask=False,
+        variant='tamed',
+        logvar_max=None,
+        determ_bottleneck=False,
+        no_bottleneck=False,
+        top_k=0,
+        router_summary=None,
+        expert_summary=None,
+        freeze_attn=False,
+        local_stage1=False,
+        context_free_experts=False,
+        separate_stage2=False,
+        omega_mode=None,
+        fusion_bias_mode='none',
+        fusion_summary=None,
+        h_scale=1.0,
+        learn_h_scale=False,
+        dense_single_width=1167,
+        dense_two_width=518,
+    ):
+        super().__init__()
+        self.temp = temp
+        self.n_classes = n_classes
+        self.n_speakers = n_speakers
+        self.evidence_temp = evidence_temp
+        self.center_evidence = center_evidence
+        self.variant = variant
+        self.placement = placement
+        if omega_mode is not None:
+            self.omega_mode = omega_mode
+        elif variant == 'lean':
+            self.omega_mode = 'salt'
+        else:
+            self.omega_mode = 'centered' if center_evidence else 'uncentered'
+
+        if logvar_max is None:
+            logvar_max = 2.0 if variant == 'lean' else 10.0
+
+        use_bottleneck = not (no_bottleneck or variant in ('plain_moe', 'plain_moe_sup'))
+        ungrouped = variant in ('plain_moe', 'plain_moe_sup')
+
+        self.speaker_embeddings = nn.Embedding(n_speakers + 1, hidden_dim, padding_idx=n_speakers)
+        self.textf_input = nn.Conv1d(d_text, hidden_dim, kernel_size=1, padding=0, bias=False)
+        self.acouf_input = nn.Conv1d(d_audio, hidden_dim, kernel_size=1, padding=0, bias=False)
+        self.visuf_input = nn.Conv1d(d_visual, hidden_dim, kernel_size=1, padding=0, bias=False)
+
+        moe_kwargs = dict(
+            bottleneck_in_path=bottleneck_in_path,
+            placement=placement,
+            expert_cond=expert_cond,
+            bias_mode=bias_mode,
+            zero_diag=zero_diag,
+            fixed_bias=fixed_bias,
+            permute_speakers=permute_speakers,
+            stage1_bias=stage1_bias,
+            stage1_summary=stage1_summary,
+            norm_policy=norm_policy,
+            sg_balance=sg_balance,
+            causal_mask=causal_mask,
+            local_stage1=local_stage1,
+            context_free_experts=context_free_experts,
+            separate_stage2=separate_stage2,
+            logvar_max=logvar_max,
+            determ_bottleneck=determ_bottleneck,
+            use_bottleneck=use_bottleneck,
+            ungrouped=ungrouped,
+            top_k=top_k,
+            router_summary=router_summary,
+            expert_summary=expert_summary,
+            variant=variant,
+            dense_single_width=dense_single_width,
+            dense_two_width=dense_two_width,
+            h_scale=h_scale,
+            learn_h_scale=learn_h_scale,
+        )
+
+        encoder_args = (hidden_dim, hidden_dim, n_heads, 1, num_experts, dropout)
+        self.t_t = MoEEncoder(*encoder_args, **moe_kwargs)
+        self.a_t = MoEEncoder(*encoder_args, **moe_kwargs)
+        self.v_t = MoEEncoder(*encoder_args, **moe_kwargs)
+        self.a_a = MoEEncoder(*encoder_args, **moe_kwargs)
+        self.t_a = MoEEncoder(*encoder_args, **moe_kwargs)
+        self.v_a = MoEEncoder(*encoder_args, **moe_kwargs)
+        self.v_v = MoEEncoder(*encoder_args, **moe_kwargs)
+        self.t_v = MoEEncoder(*encoder_args, **moe_kwargs)
+        self.a_v = MoEEncoder(*encoder_args, **moe_kwargs)
+
+        self.branches = [
+            self.t_t, self.a_t, self.v_t,
+            self.a_a, self.t_a, self.v_a,
+            self.v_v, self.t_v, self.a_v,
+        ]
+
+        if freeze_attn:
+            self.freeze_attention_stages()
+
+        self.t_t_gate = UnimodalGatedFusion(hidden_dim, dataset)
+        self.a_t_gate = UnimodalGatedFusion(hidden_dim, dataset)
+        self.v_t_gate = UnimodalGatedFusion(hidden_dim, dataset)
+        self.a_a_gate = UnimodalGatedFusion(hidden_dim, dataset)
+        self.t_a_gate = UnimodalGatedFusion(hidden_dim, dataset)
+        self.v_a_gate = UnimodalGatedFusion(hidden_dim, dataset)
+        self.v_v_gate = UnimodalGatedFusion(hidden_dim, dataset)
+        self.t_v_gate = UnimodalGatedFusion(hidden_dim, dataset)
+        self.a_v_gate = UnimodalGatedFusion(hidden_dim, dataset)
+
+        self.features_reduce_t = nn.Linear(3 * hidden_dim, hidden_dim)
+        self.features_reduce_a = nn.Linear(3 * hidden_dim, hidden_dim)
+        self.features_reduce_v = nn.Linear(3 * hidden_dim, hidden_dim)
+        self.last_gate = MultimodalGatedFusion(
+            hidden_dim,
+            fusion_bias_mode=fusion_bias_mode,
+            fusion_summary=fusion_summary,
+            zero_diag=zero_diag,
+            fixed_bias=fixed_bias,
+            permute_speakers=permute_speakers,
+            causal_mask=causal_mask,
+        )
+
+        self.t_output_layer = nn.Sequential(nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden_dim, n_classes))
+        self.a_output_layer = nn.Sequential(nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden_dim, n_classes))
+        self.v_output_layer = nn.Sequential(nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden_dim, n_classes))
+        self.all_output_layer = nn.Linear(hidden_dim, n_classes)
+
+    def freeze_attention_stages(self):
+        for mod in (self.textf_input, self.acouf_input, self.visuf_input, self.speaker_embeddings):
+            for p in mod.parameters():
+                p.requires_grad = False
+        for br in self.branches:
+            for layer in br.moe_inter:
+                for p in layer.self_attn.parameters():
+                    p.requires_grad = False
+                for name in ('router_q', 'router_k', 'router_v', 'expert_q', 'expert_k', 'expert_v'):
+                    sub = getattr(layer.moe_layer, name, None)
+                    if sub is not None:
+                        for p in sub.parameters():
+                            p.requires_grad = False
+                for pname in ('raw_w_dist', 'raw_w_spk', 'expert_raw_w_dist', 'expert_raw_w_spk'):
+                    param = getattr(layer.moe_layer, pname, None)
+                    if isinstance(param, nn.Parameter):
+                        param.requires_grad = False
+
+    def set_ablation_override(self, stage1_summary=None, fusion_summary=None, **kwargs):
+        for br in self.branches:
+            for layer in br.moe_inter:
+                layer.self_attn.set_stage1_override(stage1_summary)
+                layer.moe_layer.set_ablation_override(**kwargs)
+        self.last_gate.set_fusion_override(fusion_summary)
+
+    def clear_ablation_override(self):
+        for br in self.branches:
+            for layer in br.moe_inter:
+                layer.self_attn.set_stage1_override(None)
+                layer.moe_layer.clear_ablation_override()
+        self.last_gate.set_fusion_override(None)
+
+    def iter_moe_layers(self):
+        for br in self.branches:
+            for layer in br.moe_inter:
+                yield layer.moe_layer
+
+    def forward(self, textf, visuf, acouf, u_mask, qmask, dia_len, bias_spk_idx=None):
+        spk_idx = torch.argmax(qmask, -1)
+        pad = self.n_speakers
+        for i, length in enumerate(dia_len):
+            spk_idx[i, length:] = pad
+        spk_embeddings = self.speaker_embeddings(spk_idx)
+
+        textf = self.textf_input(textf.permute(1, 2, 0)).transpose(1, 2)
+        acouf = self.acouf_input(acouf.permute(1, 2, 0)).transpose(1, 2)
+        visuf = self.visuf_input(visuf.permute(1, 2, 0)).transpose(1, 2)
+
+        def run_encoder(enc, x_a, x_b):
+            return enc(x_a, x_b, u_mask, spk_embeddings, spk_idx, bias_spk_idx=bias_spk_idx)
+
+        t_t_out, bal1, vib1, mi1 = run_encoder(self.t_t, textf, textf)
+        a_t_out, bal2, vib2, mi2 = run_encoder(self.a_t, acouf, textf)
+        v_t_out, bal3, vib3, mi3 = run_encoder(self.v_t, visuf, textf)
+        a_a_out, bal4, vib4, mi4 = run_encoder(self.a_a, acouf, acouf)
+        t_a_out, bal5, vib5, mi5 = run_encoder(self.t_a, textf, acouf)
+        v_a_out, bal6, vib6, mi6 = run_encoder(self.v_a, visuf, acouf)
+        v_v_out, bal7, vib7, mi7 = run_encoder(self.v_v, visuf, visuf)
+        t_v_out, bal8, vib8, mi8 = run_encoder(self.t_v, textf, visuf)
+        a_v_out, bal9, vib9, mi9 = run_encoder(self.a_v, acouf, visuf)
+
+        total_balance = bal1 + bal2 + bal3 + bal4 + bal5 + bal6 + bal7 + bal8 + bal9
+        total_vib = vib1 + vib2 + vib3 + vib4 + vib5 + vib6 + vib7 + vib8 + vib9
+        total_mi = mi1 + mi2 + mi3 + mi4 + mi5 + mi6 + mi7 + mi8 + mi9
+
+        t_t_out = self.t_t_gate(t_t_out)
+        a_t_out = self.a_t_gate(a_t_out)
+        v_t_out = self.v_t_gate(v_t_out)
+        a_a_out = self.a_a_gate(a_a_out)
+        t_a_out = self.t_a_gate(t_a_out)
+        v_a_out = self.v_a_gate(v_a_out)
+        v_v_out = self.v_v_gate(v_v_out)
+        t_v_out = self.t_v_gate(t_v_out)
+        a_v_out = self.a_v_gate(a_v_out)
+
+        t_transformer_out = self.features_reduce_t(torch.cat([t_t_out, a_t_out, v_t_out], dim=-1))
+        a_transformer_out = self.features_reduce_a(torch.cat([a_a_out, t_a_out, v_a_out], dim=-1))
+        v_transformer_out = self.features_reduce_v(torch.cat([v_v_out, t_v_out, a_v_out], dim=-1))
+
+        valid_mask = ~u_mask.eq(0)
+        all_transformer_out = self.last_gate(
+            t_transformer_out,
+            a_transformer_out,
+            v_transformer_out,
+            spk_idx=spk_idx,
+            valid_mask=valid_mask,
+            bias_spk_idx=bias_spk_idx,
+        )
+
+        t_final_out = self.t_output_layer(t_transformer_out)
+        a_final_out = self.a_output_layer(a_transformer_out)
+        v_final_out = self.v_output_layer(v_transformer_out)
+        all_final_out = self.all_output_layer(all_transformer_out)
+
+        t_log_prob = F.log_softmax(t_final_out, 2)
+        a_log_prob = F.log_softmax(a_final_out, 2)
+        v_log_prob = F.log_softmax(v_final_out, 2)
+        all_log_prob = F.log_softmax(all_final_out, 2)
+        all_prob = F.softmax(all_final_out, 2)
+
+        kl_t_log_prob = F.log_softmax(t_final_out / self.temp, 2)
+        kl_a_log_prob = F.log_softmax(a_final_out / self.temp, 2)
+        kl_v_log_prob = F.log_softmax(v_final_out / self.temp, 2)
+        kl_all_prob = F.softmax(all_final_out / self.temp, 2)
+
+        alpha_mode = 'centered' if self.center_evidence else 'uncentered'
+        t_alpha = compute_dispersion_score(t_final_out, alpha_mode, self.evidence_temp)
+        a_alpha = compute_dispersion_score(a_final_out, alpha_mode, self.evidence_temp)
+        v_alpha = compute_dispersion_score(v_final_out, alpha_mode, self.evidence_temp)
+
+        if self.omega_mode == 'salt':
+            t_omega_alpha = compute_dispersion_score(t_final_out, 'salt', self.evidence_temp)
+            a_omega_alpha = compute_dispersion_score(a_final_out, 'salt', self.evidence_temp)
+            v_omega_alpha = compute_dispersion_score(v_final_out, 'salt', self.evidence_temp)
+        else:
+            t_omega_alpha, a_omega_alpha, v_omega_alpha = t_alpha, a_alpha, v_alpha
+
+        uncertainty_scale = self.n_classes * (1.0 + math.log(2.0))
+        t_u = torch.clamp(uncertainty_scale / torch.sum(t_omega_alpha, dim=-1, keepdim=True), max=1.0)
+        a_u = torch.clamp(uncertainty_scale / torch.sum(a_omega_alpha, dim=-1, keepdim=True), max=1.0)
+        v_u = torch.clamp(uncertainty_scale / torch.sum(v_omega_alpha, dim=-1, keepdim=True), max=1.0)
+
+        return (
+            t_log_prob, a_log_prob, v_log_prob, all_log_prob, all_prob,
+            kl_t_log_prob, kl_a_log_prob, kl_v_log_prob, kl_all_prob,
+            t_u, a_u, v_u, t_alpha, a_alpha, v_alpha,
+            total_balance, total_vib, total_mi,
+        )
+
+
+class SingleStreamMoE(nn.Module):
+    def __init__(
+        self,
+        backbone,
+        d_text,
+        d_visual,
+        d_audio,
+        n_heads,
+        n_classes,
+        hidden_dim=256,
+        n_speakers=2,
+        dropout=0.5,
+        num_experts=8,
+        placement='gate',
+        expert_cond='additive',
+        bias_mode='both',
+        zero_diag=False,
+        fixed_bias=False,
+        permute_speakers=False,
+        norm_policy='default',
+        sg_balance=False,
+        causal_mask=False,
+        freeze_attn=False,
+        router_summary=None,
+        expert_summary=None,
+        top_k=0,
+        context_free_experts=False,
+        separate_stage2=False,
+        h_scale=1.0,
+        learn_h_scale=False,
+    ):
+        super().__init__()
+        self.backbone = backbone
+        self.n_classes = n_classes
+        self.n_speakers = n_speakers
+        self.hidden_dim = hidden_dim
+        self.context_free_experts = context_free_experts
+
+        self.speaker_embeddings = nn.Embedding(n_speakers + 1, hidden_dim, padding_idx=n_speakers)
+        in_dim = d_text if backbone == 'single_text' else (d_text + d_visual + d_audio)
+        self.in_proj = nn.Linear(in_dim, hidden_dim)
+        self.pos_emb = PositionalEncoding(hidden_dim)
+        self.in_drop = nn.Dropout(dropout)
+
+        if backbone in ('bigru', 'bigru_skip'):
+            self.stage1_gru = nn.GRU(
+                hidden_dim, hidden_dim // 2, num_layers=2,
+                batch_first=True, bidirectional=True, dropout=dropout,
+            )
+            self.stage1_attn = None
+        else:
+            self.stage1_gru = None
+            self.stage1_attn = CrossModalAttention(
+                n_heads, hidden_dim, dropout=dropout, causal_mask=causal_mask
+            )
+        self.stage1_drop = nn.Dropout(dropout)
+
+        self.moe_layer = RelationalMoELayer(
+            hidden_dim,
+            hidden_dim,
+            num_experts,
+            dropout=dropout,
+            placement=placement,
+            expert_cond=expert_cond,
+            bias_mode=bias_mode,
+            zero_diag=zero_diag,
+            fixed_bias=fixed_bias,
+            permute_speakers=permute_speakers,
+            norm_policy=norm_policy,
+            sg_balance=sg_balance,
+            causal_mask=causal_mask,
+            use_bottleneck=False,
+            ungrouped=True,
+            top_k=top_k,
+            router_summary=router_summary,
+            expert_summary=expert_summary,
+            separate_stage2=separate_stage2,
+            h_scale=h_scale,
+            learn_h_scale=learn_h_scale,
+        )
+        self.classifier = nn.Linear(hidden_dim, n_classes)
+
+        if freeze_attn:
+            self.freeze_attention_stages()
+
+    def freeze_attention_stages(self):
+        for mod in (self.in_proj, self.speaker_embeddings):
+            for p in mod.parameters():
+                p.requires_grad = False
+        if self.stage1_attn is not None:
+            for p in self.stage1_attn.parameters():
+                p.requires_grad = False
+        if self.stage1_gru is not None:
+            for p in self.stage1_gru.parameters():
+                p.requires_grad = False
+        for name in ('router_q', 'router_k', 'router_v', 'expert_q', 'expert_k', 'expert_v'):
+            sub = getattr(self.moe_layer, name, None)
+            if sub is not None:
+                for p in sub.parameters():
+                    p.requires_grad = False
+        for pname in ('raw_w_dist', 'raw_w_spk', 'expert_raw_w_dist', 'expert_raw_w_spk'):
+            param = getattr(self.moe_layer, pname, None)
+            if isinstance(param, nn.Parameter):
+                param.requires_grad = False
+
+    def set_ablation_override(self, stage1_summary=None, fusion_summary=None, **kwargs):
+        self.moe_layer.set_ablation_override(**kwargs)
+
+    def clear_ablation_override(self):
+        self.moe_layer.clear_ablation_override()
+
+    def iter_moe_layers(self):
+        yield self.moe_layer
+
+    def forward(self, textf, visuf, acouf, u_mask, qmask, dia_len, bias_spk_idx=None):
+        textf = textf.transpose(0, 1)
+        visuf = visuf.transpose(0, 1)
+        acouf = acouf.transpose(0, 1)
+
+        spk_idx = torch.argmax(qmask, -1)
+        for i, length in enumerate(dia_len):
+            spk_idx[i, length:] = self.n_speakers
+        spk_emb = self.speaker_embeddings(spk_idx)
+
+        raw = textf if self.backbone == 'single_text' else torch.cat([textf, visuf, acouf], dim=-1)
+        u = self.in_drop(self.pos_emb(self.in_proj(raw), spk_emb))
+        if self.stage1_gru is not None:
+            h1, _ = self.stage1_gru(u)
+            x = (u + self.stage1_drop(h1)) if self.backbone == 'bigru_skip' else self.stage1_drop(h1)
+        else:
+            pad_mask = u_mask.eq(0).unsqueeze(1)
+            x = u + self.stage1_drop(self.stage1_attn(u, u, u, mask=pad_mask))
+
+        valid_mask = ~u_mask.eq(0)
+        expert_x = u if self.context_free_experts else None
+        z, bal, vib, mi = self.moe_layer(x, spk_idx, valid_mask, bias_spk_idx=bias_spk_idx, expert_x=expert_x)
+        logits = self.classifier(z)
+        log_prob = F.log_softmax(logits, dim=-1)
+        prob = F.softmax(logits, dim=-1)
+        return logits, log_prob, prob, bal, vib, mi

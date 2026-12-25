@@ -1,0 +1,76 @@
+{
+  "roberta_large": {
+    "model_name": "roberta-large",
+    "layer": 24,
+    "pooling": "cls",
+    "dim": 1024,
+    "max_length": 128,
+    "optimizer": "AdamW",
+    "lr": 2e-5,
+    "batch_size": 16,
+    "epochs": 3,
+    "loss": "unweighted_ce"
+  },
+  "chinese_roberta_wwm_ext": {
+    "model_name": "hfl/chinese-roberta-wwm-ext",
+    "layer": 12,
+    "pooling": "cls",
+    "dim": 768,
+    "max_length": 128,
+    "optimizer": "AdamW",
+    "lr": 2e-5,
+    "batch_size": 16,
+    "epochs": 3,
+    "loss": "unweighted_ce"
+  },
+  "wavlm_large": {
+    "model_name": "microsoft/wavlm-large",
+    "layer": 24,
+    "pooling": "mean_time",
+    "dim": 1024,
+    "sample_rate": 16000,
+    "frozen": true
+  },
+  "clip_vit_l14": {
+    "model_name": "openai/clip-vit-large-patch14",
+    "pooling": "cls_mean_frames",
+    "dim": 768,
+    "fps": 1.0,
+    "short_edge_px": 224,
+    "center_crop_px": 224,
+    "short_clip_fallback": "midpoint_frame",
+    "corrupt_media_fill": "zero_vector",
+    "frozen": true
+  },
+  "emoberta": {
+    "model_name": "tae898/emoberta-large",
+    "context_turns_per_side": 3,
+    "max_length": 256,
+    "optimizer": "AdamW",
+    "lr": 1e-5,
+    "batch_size": 16,
+    "epochs": 3
+  },
+  "qwen25_omni_7b": {
+    "model_name": "Qwen/Qwen2.5-Omni-7B",
+    "thinker_layer": 28,
+    "pooling": "mean_tokens",
+    "video_fps": 1.0,
+    "decoding": "greedy",
+    "unparseable_policy": "score_as_error",
+    "frozen_head_experts": 8,
+    "frozen_head_ungrouped": true,
+    "lora": {
+      "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"],
+      "r": 16,
+      "lora_alpha": 32,
+      "lora_dropout": 0.05,
+      "optimizer": "AdamW",
+      "lr": 1e-4,
+      "warmup_ratio": 0.05,
+      "scheduler": "cosine",
+      "batch_size": 8,
+      "epochs": 3
+    }
+  }
+}

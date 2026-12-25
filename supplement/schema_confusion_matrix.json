@@ -1,0 +1,14 @@
+{
+  "description": "Schema for per-dialogue, per-seed confusion matrices exported by scripts/evaluate.py",
+  "n_classes": 6,
+  "seeds": {
+    "0": {
+      "source": "<run_name>_dialogues.pk",
+      "confusion_matrices": {
+        "<dialogue_id>": [
+          [0, 0, 0, 0, 0, 0]
+        ]
+      }
+    }
+  }
+}
