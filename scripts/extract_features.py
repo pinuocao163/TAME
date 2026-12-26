@@ -108,7 +108,9 @@ def _finetune_and_extract_text(args, spec):
             train_texts.extend(texts)
             train_labels.extend(labs)
 
-    if not args.frozen and train_texts:
+    if not args.frozen and not train_texts:
+        raise ValueError('Fine-tuning requires dialogues marked with split="train"')
+    if not args.frozen:
         ds = _UtteranceTextDataset(train_texts, train_labels)
         loader = DataLoader(ds, batch_size=batch_size, shuffle=True)
         opt = torch.optim.AdamW(list(encoder.parameters()) + list(head.parameters()), lr=lr)
@@ -160,7 +162,7 @@ def _finetune_and_extract_text(args, spec):
             extracted[vid] = np.concatenate(rows, axis=0) if rows else np.zeros((0, hidden_size), dtype=np.float32)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    torch.save(extracted, args.out)
+    torch.save({key: torch.from_numpy(value) for key, value in extracted.items()}, args.out)
     return {'out': args.out, 'n_dialogues': len(extracted), 'dim': hidden_size, 'model': model_name}
 
 
@@ -175,9 +177,8 @@ def _extract_wavlm(args, spec):
     model_name = args.model_name or spec['model_name']
     target_sr = int(spec.get('sample_rate', 16000))
     target_layer = int(spec.get('layer', 24))
-    dim = int(spec.get('dim', 1024))
-
     model = AutoModel.from_pretrained(model_name).to(device).eval()
+    dim = int(model.config.hidden_size)
     with open(args.manifest_json, 'r', encoding='utf-8') as f:
         manifest = json.load(f)
 
@@ -197,16 +198,17 @@ def _extract_wavlm(args, spec):
                         wav = wav.mean(dim=0, keepdim=True)
                     if sr != target_sr:
                         wav = torchaudio.functional.resample(wav, sr, target_sr)
-                    out = model(wav.to(device), output_hidden_states=True)
-                    hs = out.hidden_states[target_layer] if target_layer < len(out.hidden_states) else out.last_hidden_state
-                    rows.append(hs.mean(dim=1).squeeze(0).cpu().numpy().astype(np.float32))
-                except Exception:
+                except (OSError, RuntimeError, ValueError):
                     corrupt += 1
                     rows.append(np.zeros(dim, dtype=np.float32))
-            extracted[str(vid)] = np.asarray(rows, dtype=np.float32)
+                    continue
+                out = model(wav.to(device), output_hidden_states=True)
+                hs = out.hidden_states[target_layer]
+                rows.append(hs.mean(dim=1).squeeze(0).cpu().numpy().astype(np.float32))
+            extracted[str(vid)] = np.asarray(rows, dtype=np.float32).reshape(-1, dim)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    torch.save(extracted, args.out)
+    torch.save({key: torch.from_numpy(value) for key, value in extracted.items()}, args.out)
     return {'out': args.out, 'n_dialogues': len(extracted), 'total_utts': total, 'zero_filled': corrupt}
 
 
@@ -221,10 +223,9 @@ def _extract_clip(args, spec):
     device = torch.device('cuda' if (torch.cuda.is_available() and not args.no_cuda) else 'cpu')
     model_name = args.model_name or spec['model_name']
     fps_sample = float(spec.get('fps', 1.0))
-    dim = int(spec.get('dim', 768))
-
     processor = CLIPProcessor.from_pretrained(model_name)
     model = CLIPModel.from_pretrained(model_name).to(device).eval()
+    dim = int(model.config.projection_dim)
 
     with open(args.manifest_json, 'r', encoding='utf-8') as f:
         manifest = json.load(f)
@@ -235,8 +236,11 @@ def _extract_clip(args, spec):
     with torch.no_grad():
         for vid, video_paths in manifest.items():
             rows = []
-            for vpath in video_paths:
+            for entry in video_paths:
                 total += 1
+                vpath = entry['path'] if isinstance(entry, dict) else entry
+                timestamps = entry['timestamps'] if isinstance(entry, dict) else None
+                cap = None
                 try:
                     if not vpath or not os.path.exists(vpath):
                         raise FileNotFoundError(vpath)
@@ -245,9 +249,10 @@ def _extract_clip(args, spec):
                     vid_fps = float(cap.get(cv2.CAP_PROP_FPS)) or 25.0
                     duration = n_frames / max(vid_fps, 1e-6)
                     if n_frames <= 0:
-                        cap.release()
                         raise ValueError('Empty video')
-                    if duration < 1.0 / fps_sample:
+                    if timestamps is not None:
+                        frame_indices = [min(n_frames - 1, max(0, int(round(ts * vid_fps)))) for ts in timestamps]
+                    elif duration < 1.0 / fps_sample:
                         frame_indices = [n_frames // 2]
                     else:
                         n_picks = max(1, int(np.floor(duration * fps_sample)))
@@ -261,20 +266,27 @@ def _extract_clip(args, spec):
                         ok, frame = cap.read()
                         if ok and frame is not None:
                             pil_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
-                    cap.release()
                     if not pil_frames:
                         raise ValueError('No readable frames')
-                    inputs = processor(images=pil_frames, return_tensors='pt')
-                    vision_out = model.vision_model(pixel_values=inputs['pixel_values'].to(device))
-                    cls_tokens = vision_out.pooler_output
-                    rows.append(cls_tokens.mean(dim=0).cpu().numpy().astype(np.float32))
-                except Exception:
+                except (OSError, ValueError, cv2.error):
                     corrupt += 1
                     rows.append(np.zeros(dim, dtype=np.float32))
-            extracted[str(vid)] = np.asarray(rows, dtype=np.float32)
+                    continue
+                finally:
+                    if cap is not None:
+                        cap.release()
+                inputs = processor(
+                    images=pil_frames, return_tensors='pt',
+                    size={'shortest_edge': int(spec['short_edge_px'])},
+                    crop_size={axis: int(spec['center_crop_px']) for axis in ('height', 'width')},
+                )
+                vision_out = model.vision_model(pixel_values=inputs['pixel_values'].to(device))
+                cls_tokens = model.visual_projection(vision_out.pooler_output)
+                rows.append(cls_tokens.mean(dim=0).cpu().numpy().astype(np.float32))
+            extracted[str(vid)] = np.asarray(rows, dtype=np.float32).reshape(-1, dim)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    torch.save(extracted, args.out)
+    torch.save({key: torch.from_numpy(value) for key, value in extracted.items()}, args.out)
     return {'out': args.out, 'n_dialogues': len(extracted), 'total_utts': total, 'zero_filled': corrupt}
 
 

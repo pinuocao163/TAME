@@ -7,6 +7,11 @@ from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import Dataset
 
 
+def _load_feature_map(path):
+    # Older extraction runs saved NumPy arrays in the dialogue-keyed PyTorch file.
+    return torch.load(path, map_location='cpu', weights_only=False)
+
+
 def _dialogue_rng(seed, vid):
     digest = hashlib.sha256(f'{int(seed)}:{vid}'.encode('utf-8')).digest()
     return np.random.RandomState(int.from_bytes(digest[:4], 'little'))
@@ -27,18 +32,20 @@ def build_permuted_speaker_indices(qmask, dia_len, dialogue_ids, seed, pad_idx):
 
 def _encode_local_speakers(raw_speakers, n_speakers):
     if isinstance(raw_speakers, np.ndarray) and raw_speakers.ndim == 2:
-        return torch.FloatTensor(raw_speakers)
-    if isinstance(raw_speakers, list) and len(raw_speakers) > 0 and isinstance(
+        raw_speakers = raw_speakers.argmax(axis=1)
+    elif isinstance(raw_speakers, list) and len(raw_speakers) > 0 and isinstance(
         raw_speakers[0], (list, tuple, np.ndarray)
     ):
-        return torch.FloatTensor(raw_speakers)
+        raw_speakers = np.asarray(raw_speakers).argmax(axis=1)
     table = {}
     qmask = torch.zeros(len(raw_speakers), n_speakers, dtype=torch.float32)
     for i, spk in enumerate(raw_speakers):
         key = str(spk)
         if key not in table:
             table[key] = len(table)
-        qmask[i, table[key] % n_speakers] = 1.0
+        if table[key] >= n_speakers:
+            raise ValueError(f'Dialogue has more than {n_speakers} distinct local speakers')
+        qmask[i, table[key]] = 1.0
     return qmask
 
 
@@ -84,9 +91,9 @@ class IEMOCAPDataset(Dataset):
                 self.test_vid,
             ) = pickle.load(f, encoding='latin1')
 
-        self.data_t = torch.load(text_feature_path, map_location='cpu') if text_feature_path else self.video_text
-        self.data_a = torch.load(audio_feature_path, map_location='cpu') if audio_feature_path else self.video_audio
-        self.data_v = torch.load(visual_feature_path, map_location='cpu') if visual_feature_path else self.video_visual
+        self.data_t = _load_feature_map(text_feature_path) if text_feature_path else self.video_text
+        self.data_a = _load_feature_map(audio_feature_path) if audio_feature_path else self.video_audio
+        self.data_v = _load_feature_map(visual_feature_path) if visual_feature_path else self.video_visual
         self.return_sentences = bool(return_sentences)
         self.seed = int(seed)
 
@@ -159,9 +166,9 @@ class MELDDataset(Dataset):
         ) = unpacked[:12]
         self.valid_vid = unpacked[12] if len(unpacked) > 12 else None
 
-        self.data_t = torch.load(text_feature_path, map_location='cpu') if text_feature_path else self.video_text
-        self.data_a = torch.load(audio_feature_path, map_location='cpu') if audio_feature_path else self.video_audio
-        self.data_v = torch.load(visual_feature_path, map_location='cpu') if visual_feature_path else self.video_visual
+        self.data_t = _load_feature_map(text_feature_path) if text_feature_path else self.video_text
+        self.data_a = _load_feature_map(audio_feature_path) if audio_feature_path else self.video_audio
+        self.data_v = _load_feature_map(visual_feature_path) if visual_feature_path else self.video_visual
         self.return_sentences = bool(return_sentences)
         self.seed = int(seed)
 
@@ -221,9 +228,9 @@ class M3EDDataset(Dataset):
     ):
         with open(path, 'rb') as f:
             payload = pickle.load(f)
-        self.data_t = torch.load(text_feature_path, map_location='cpu') if text_feature_path else payload['text']
-        self.data_a = torch.load(audio_feature_path, map_location='cpu') if audio_feature_path else payload['audio']
-        self.data_v = torch.load(visual_feature_path, map_location='cpu') if visual_feature_path else payload['visual']
+        self.data_t = _load_feature_map(text_feature_path) if text_feature_path else payload['text']
+        self.data_a = _load_feature_map(audio_feature_path) if audio_feature_path else payload['audio']
+        self.data_v = _load_feature_map(visual_feature_path) if visual_feature_path else payload['visual']
         self.speakers = payload['speakers']
         self.labels = payload['labels']
         self.series = payload.get('series', {})
@@ -275,7 +282,7 @@ class TextERCDataset(Dataset):
     ):
         with open(path, 'rb') as f:
             payload = pickle.load(f)
-        self.data_t = torch.load(text_feature_path, map_location='cpu') if text_feature_path else payload['text']
+        self.data_t = _load_feature_map(text_feature_path) if text_feature_path else payload['text']
         self.speakers = payload['speakers']
         self.labels = payload['labels']
         self.sentences = payload.get('sentences', {})

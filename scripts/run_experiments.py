@@ -4,15 +4,24 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRAIN_SCRIPT = str(REPO_ROOT / 'scripts' / 'train.py')
 DEFAULT_CONFIG = str(REPO_ROOT / 'configs' / 'datasets.json')
 
 
-def build_base_cmd(args, seed, run_name, extra=None, dataset=None, feature_set=None):
+def build_base_cmd(args, seed, run_name, extra=None, dataset=None, feature_set=None, text_template=None):
     ds = args.dataset if dataset is None else dataset
     fs = args.feature_set if feature_set is None else feature_set
+    extra = list(extra or [])
+    resolved_fs = args.dataset_configs[ds]['default_feature_set'] if fs == 'auto' else fs
+    split = 'MELD-P' if resolved_fs in ('sdt', 'cached') else args.dataset_configs['MELD']['default_split']
+    if ds == 'MELD' and args.meld_split:
+        split = args.meld_split
+    if '--meld-split' in extra:
+        split = extra[extra.index('--meld-split') + 1]
+    session = extra[extra.index('--test-session') + 1] if '--test-session' in extra else '5'
     cmd = [
         sys.executable,
         TRAIN_SCRIPT,
@@ -20,16 +29,26 @@ def build_base_cmd(args, seed, run_name, extra=None, dataset=None, feature_set=N
         '--feature-set', fs,
         '--data-dir', args.data_dir,
         '--output-dir', args.output_dir,
+        '--config', args.config,
         '--seed', str(seed),
         '--run-name', run_name,
         '--save-dialogues',
     ]
-    if ds == 'MELD':
-        cmd.extend(['--meld-split', args.meld_split])
+    if ds == 'MELD' and '--meld-split' not in extra:
+        cmd.extend(['--meld-split', split])
+    fields = {'dataset': ds, 'feature_set': resolved_fs, 'meld_split': split, 'session': int(session), 'seed': seed}
+    if args.data_path_template:
+        cmd.extend(['--data-path', args.data_path_template.format(**fields)])
+    text_template = text_template or args.text_features_template
+    if text_template and '--unfreeze-text-encoder' not in extra:
+        cmd.extend(['--text-features', text_template.format(**fields)])
+    for modality in ('audio', 'visual'):
+        template = getattr(args, f'{modality}_features_template')
+        if template:
+            cmd.extend([f'--{modality}-features', template.format(**fields)])
     if args.no_cuda:
         cmd.append('--no-cuda')
-    if extra:
-        cmd.extend(extra)
+    cmd.extend(extra)
     return cmd
 
 
@@ -47,6 +66,8 @@ def suite_rq1(args, seeds):
                         '--placement', place, '--expert-cond', cond, '--bias-mode', bmode,
                     ]))
 
+        if args.dataset == 'M3ED':
+            continue
         # Sparse top-2 MoE (single stream, d=256, 8 standard FFN experts)
         for place in ('input', 'joint', 'gate'):
             cond = 'additive' if place == 'gate' else 'dynamic'
@@ -89,24 +110,25 @@ def suite_rq1(args, seeds):
                         '--placement', place, '--expert-cond', 'additive', '--bias-mode', bmode, '--norm-policy', npol,
                     ]))
 
+        # One-pass baseline (Fig. 8b)
+        cmds.append(build_base_cmd(args, seed, f'rq1_onepass_{args.dataset}_s{seed}', [
+            '--placement', 'onepass', '--bias-mode', 'none',
+        ]))
         # Frozen attention from single dense FFN (Appendix C.2)
         dense_tag = f'rq1_frozen_base_{args.dataset}_s{seed}'
         dense_ckpt = os.path.join(args.output_dir, f'{dense_tag}.pt')
+        frozen_split = ['--meld-split', 'MELD-P'] if args.dataset == 'MELD' else []
         cmds.append(build_base_cmd(args, seed, dense_tag, [
             '--variant', 'dense_single', '--bias-mode', 'both', '--save-ckpt',
-        ]))
+        ] + frozen_split, feature_set='cached'))
         for place in ('input', 'gate'):
             for bmode in ('none', 'both'):
                 tag = f'rq1_frozen_{args.dataset}_{place}_{bmode}_s{seed}'
                 cmds.append(build_base_cmd(args, seed, tag, [
                     '--placement', place, '--expert-cond', 'additive', '--bias-mode', bmode,
                     '--freeze-attn', '--load-ckpt', dense_ckpt,
-                ]))
+                ] + frozen_split, feature_set='cached'))
 
-        # One-pass baseline without summary h (Fig. 8b)
-        cmds.append(build_base_cmd(args, seed, f'rq1_onepass_{args.dataset}_s{seed}', [
-            '--placement', 'onepass', '--bias-mode', 'none',
-        ]))
     return cmds
 
 
@@ -147,6 +169,8 @@ def suite_rq2(args, seeds):
             cmds.append(build_base_cmd(args, seed, f'rq2_{args.dataset}_{label}_s{seed}', extra))
 
         # Sparse top-2 MoE bias removal (Table 6)
+        if args.dataset == 'M3ED' or args.feature_set in ('sdt', 'cached'):
+            continue
         sp_tag = f'rq2_sparse_{args.dataset}_T11_s{seed}'
         sp_ckpt = os.path.join(args.output_dir, f'{sp_tag}.pt')
         sp_common = [
@@ -213,7 +237,11 @@ def suite_source(args, seeds):
             ]))
 
         # 3. Placebo perturbation of h with norm ||h_phi - h_0|| (Appendix D.1)
-        rq2_ckpt = os.path.join(args.output_dir, f'rq2_{args.dataset}_T11_s{seed}.pt')
+        placebo_base = f'source_placebo_{args.dataset}_T11_s{seed}'
+        rq2_ckpt = os.path.join(args.output_dir, f'{placebo_base}.pt')
+        cmds.append(build_base_cmd(args, seed, placebo_base, [
+            '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both', '--save-ckpt',
+        ]))
         cmds.append(build_base_cmd(args, seed, f'source_placebo_{args.dataset}_F_s{seed}', [
             '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
             '--load-ckpt', rq2_ckpt, '--eval-only',
@@ -282,129 +310,136 @@ def suite_source(args, seeds):
     return cmds
 
 
-def suite_fourpath(args, seeds):
-    """Table 2, Table 8 (K=4), Table 9: router, experts, first-stage, and view-fusion biases."""
-    cmds = []
+def multi_path_commands(args, seeds, suite):
+    pathway_flags = {
+        'router': 'router-summary',
+        'experts': 'expert-summary',
+        'first_stage': 'stage1-summary',
+        'view_fusion': 'fusion-summary',
+    }
+    if suite == 'rq2':
+        pathway_flags = {key: pathway_flags[key] for key in ('router', 'experts')}
+    elif suite == 'sixpath':
+        pathway_flags = {
+            'router': 'router-summary',
+            'experts': 'expert-summary',
+            'first_stage_text': 'stage1-text-summary',
+            'first_stage_av': 'stage1-av-summary',
+            'view_fusion': 'fusion-summary',
+            'branch_gates': 'branch-gate-summary',
+        }
+    common = [
+        '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
+    ]
+    if suite != 'rq2':
+        common.extend(['--stage1-bias', '--fusion-bias-mode', 'phi'])
+    if suite == 'sixpath':
+        common.extend(['--branch-gate-bias-mode', 'phi'])
+    if suite == 'fourpath_unfrozen':
+        common.append('--unfreeze-text-encoder')
+    if args.protocol == 'valid':
+        common.append('--eval-valid')
+
+    pathways = tuple(pathway_flags)
+    settings = {key: {key} for key in pathways}
+    settings['all'] = set(pathways)
+
+    def mask_flags(removed, fixed=False):
+        prefix = '--eval-' if fixed else '--'
+        return [
+            item
+            for key, flag in pathway_flags.items()
+            for item in (prefix + flag, 'zero' if key in removed else 'phi')
+        ]
+
+    intact, fixed, retrained, full_matrix = [], {key: [] for key in settings}, {key: [] for key in settings}, []
+    prefix = f'{suite}_{args.dataset}' if not args.protocol else f'{suite}_{args.dataset}_{args.protocol}_protocol'
     for seed in seeds:
-        base_tag = f'fourpath_{args.dataset}_T1111_s{seed}'
+        base_tag = f'{prefix}_T{"1" * len(pathways)}_s{seed}'
         ckpt = os.path.join(args.output_dir, f'{base_tag}.pt')
-        common = [
-            '--placement', 'joint', '--expert-cond', 'dynamic',
-            '--bias-mode', 'both', '--stage1-bias', '--stage1-summary', 'phi',
-            '--fusion-bias-mode', 'phi', '--fusion-summary', 'phi',
-        ]
-        cmds.append(build_base_cmd(args, seed, base_tag, common + ['--save-ckpt']))
-
-        eval_cells = [
-            ('F_0111', 'zero', 'phi', 'phi', 'phi'),
-            ('F_1011', 'phi', 'zero', 'phi', 'phi'),
-            ('F_1101', 'phi', 'phi', 'zero', 'phi'),
-            ('F_1110', 'phi', 'phi', 'phi', 'zero'),
-            ('F_0000', 'zero', 'zero', 'zero', 'zero'),
-        ]
-        for label, rs, es, s1, fs in eval_cells:
-            cmds.append(build_base_cmd(args, seed, f'fourpath_{args.dataset}_{label}_s{seed}', common + [
-                '--load-ckpt', ckpt, '--eval-only',
-                '--eval-router-summary', rs, '--eval-expert-summary', es,
-                '--eval-stage1-summary', s1, '--eval-fusion-summary', fs,
-            ]))
-
-        retrain_cells = [
-            ('T_0111', 'zero', 'phi', 'phi', 'phi'),
-            ('T_1011', 'phi', 'zero', 'phi', 'phi'),
-            ('T_1101', 'phi', 'phi', 'zero', 'phi'),
-            ('T_1110', 'phi', 'phi', 'phi', 'zero'),
-            ('T_0000', 'zero', 'zero', 'zero', 'zero'),
-        ]
-        for label, rs, es, s1, fs in retrain_cells:
-            cmds.append(build_base_cmd(args, seed, f'fourpath_{args.dataset}_{label}_s{seed}', [
-                '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
-                '--router-summary', rs, '--expert-summary', es,
-                '--stage1-bias', '--stage1-summary', s1,
-                '--fusion-bias-mode', 'phi', '--fusion-summary', fs,
-            ]))
-    return cmds
+        intact.append(build_base_cmd(args, seed, base_tag, common + ['--save-ckpt']))
+        for key, removed in settings.items():
+            code = ''.join('0' if pathway in removed else '1' for pathway in pathways)
+            fixed[key].append(build_base_cmd(
+                args, seed, f'{prefix}_F_{code}_s{seed}',
+                common + ['--load-ckpt', ckpt, '--eval-only'] + mask_flags(removed, fixed=True),
+            ))
+            retrained[key].append(build_base_cmd(
+                args, seed, f'{prefix}_T_{code}_s{seed}',
+                common + mask_flags(removed),
+            ))
+        full_matrix.append(intact[-1])
+        full_matrix.extend(fixed[key][-1] for key in settings)
+        full_matrix.extend(retrained[key][-1] for key in settings)
+    return pathways, intact, fixed, retrained, full_matrix
 
 
-def suite_fourpath_unfrozen(args, seeds):
-    """Table 9a (last row, K=4 unfrozen RoBERTa): router, experts, first-stage, view-fusion with --unfreeze-text-encoder."""
-    cmds = []
-    for seed in seeds:
-        base_tag = f'fourpath_unfrozen_{args.dataset}_T1111_s{seed}'
-        ckpt = os.path.join(args.output_dir, f'{base_tag}.pt')
-        common = [
-            '--placement', 'joint', '--expert-cond', 'dynamic',
-            '--bias-mode', 'both', '--stage1-bias', '--stage1-summary', 'phi',
-            '--fusion-bias-mode', 'phi', '--fusion-summary', 'phi',
-            '--unfreeze-text-encoder',
-        ]
-        cmds.append(build_base_cmd(args, seed, base_tag, common + ['--save-ckpt']))
+def run_calibrated_suite(args, seeds, defaults):
+    from evaluate import cmd_structural_check
+    from src.metrics import check_calibration_protocol
 
-        cells = [
-            ('0111', 'zero', 'phi', 'phi', 'phi'),
-            ('1011', 'phi', 'zero', 'phi', 'phi'),
-            ('1101', 'phi', 'phi', 'zero', 'phi'),
-            ('1110', 'phi', 'phi', 'phi', 'zero'),
-            ('0000', 'zero', 'zero', 'zero', 'zero'),
-        ]
-        for code, rs, es, s1, fs in cells:
-            cmds.append(build_base_cmd(args, seed, f'fourpath_unfrozen_{args.dataset}_F_{code}_s{seed}', common + [
-                '--load-ckpt', ckpt, '--eval-only',
-                '--eval-router-summary', rs, '--eval-expert-summary', es,
-                '--eval-stage1-summary', s1, '--eval-fusion-summary', fs,
-            ]))
-        for code, rs, es, s1, fs in cells:
-            cmds.append(build_base_cmd(args, seed, f'fourpath_unfrozen_{args.dataset}_T_{code}_s{seed}', [
-                '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
-                '--router-summary', rs, '--expert-summary', es,
-                '--stage1-bias', '--stage1-summary', s1,
-                '--fusion-bias-mode', 'phi', '--fusion-summary', fs,
-                '--unfreeze-text-encoder',
-            ]))
-    return cmds
+    pathways, intact, fixed, retrained, _ = multi_path_commands(args, seeds, args.suite)
+    structural = cmd_structural_check(SimpleNamespace(
+        config=args.config, dataset=args.dataset, feature_set=args.feature_set, backbone='auto',
+        variant='tamed', placement='joint', expert_cond='dynamic', top_k=0,
+        separate_stage2=False, removal_kind='bias', k_paths=len(pathways),
+    ))
 
+    def run_scores(commands):
+        scores = []
+        for command in commands:
+            subprocess.run(command, check=True)
+            tag = command[command.index('--run-name') + 1]
+            with (Path(args.output_dir) / f'{tag}.json').open(encoding='utf-8') as stream:
+                score = json.load(stream)
+            scores.append(score)
+        splits = ('valid', 'test') if args.protocol == 'valid' else ('test',)
+        return {split: sum(row[f'{split}_wf1_raw'] for row in scores) / len(scores) for split in splits}
 
-def suite_sixpath(args, seeds):
-    """Table 8 (K=6) & Table 9: router, experts, stage1-text, stage1-av, view-fusion, branch-gates."""
-    cmds = []
-    for seed in seeds:
-        base_tag = f'sixpath_{args.dataset}_T111111_s{seed}'
-        ckpt = os.path.join(args.output_dir, f'{base_tag}.pt')
-        common = [
-            '--placement', 'joint', '--expert-cond', 'dynamic',
-            '--bias-mode', 'both',
-            '--stage1-bias', '--stage1-text-summary', 'phi', '--stage1-av-summary', 'phi',
-            '--fusion-bias-mode', 'phi', '--fusion-summary', 'phi',
-            '--branch-gate-bias-mode', 'phi', '--branch-gate-summary', 'phi',
-        ]
-        cmds.append(build_base_cmd(args, seed, base_tag, common + ['--save-ckpt']))
+    baseline = run_scores(intact)
+    fixed_scores = {key: run_scores(fixed[key]) for key in pathways}
+    decision_split = args.protocol
+    rel = {key: baseline[decision_split] - fixed_scores[key][decision_split] for key in pathways}
+    trained = {}
+    rec_all = rec_probe = None
+    if structural['structural_pass']:
+        probe = max(rel, key=rel.get)
+        fixed_scores['all'] = run_scores(fixed['all'])
+        trained['all'] = run_scores(retrained['all'])
+        trained[probe] = run_scores(retrained[probe])
+        rec_all = trained['all'][decision_split] - fixed_scores['all'][decision_split]
+        rec_probe = trained[probe][decision_split] - fixed_scores[probe][decision_split]
 
-        # Order: (router, experts, stage1_text, stage1_av, view_fusion, branch_gates)
-        cells = [
-            ('011111', 'zero', 'phi', 'phi', 'phi', 'phi', 'phi'),
-            ('101111', 'phi', 'zero', 'phi', 'phi', 'phi', 'phi'),
-            ('110111', 'phi', 'phi', 'zero', 'phi', 'phi', 'phi'),
-            ('111011', 'phi', 'phi', 'phi', 'zero', 'phi', 'phi'),
-            ('111101', 'phi', 'phi', 'phi', 'phi', 'zero', 'phi'),
-            ('111110', 'phi', 'phi', 'phi', 'phi', 'phi', 'zero'),
-            ('000000', 'zero', 'zero', 'zero', 'zero', 'zero', 'zero'),
-        ]
-        for code, rs, es, s1t, s1av, fs, bg in cells:
-            cmds.append(build_base_cmd(args, seed, f'sixpath_{args.dataset}_F_{code}_s{seed}', common + [
-                '--load-ckpt', ckpt, '--eval-only',
-                '--eval-router-summary', rs, '--eval-expert-summary', es,
-                '--eval-stage1-text-summary', s1t, '--eval-stage1-av-summary', s1av,
-                '--eval-fusion-summary', fs, '--eval-branch-gate-summary', bg,
-            ]))
-        for code, rs, es, s1t, s1av, fs, bg in cells:
-            cmds.append(build_base_cmd(args, seed, f'sixpath_{args.dataset}_T_{code}_s{seed}', [
-                '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
-                '--router-summary', rs, '--expert-summary', es,
-                '--stage1-bias', '--stage1-text-summary', s1t, '--stage1-av-summary', s1av,
-                '--fusion-bias-mode', 'phi', '--fusion-summary', fs,
-                '--branch-gate-bias-mode', 'phi', '--branch-gate-summary', bg,
-            ]))
-    return cmds
+    plan = check_calibration_protocol(
+        rel, rec_all, rec_probe=rec_probe, n_seeds=len(seeds),
+        keeps_param_count=structural['keeps_param_count'],
+        shared_upstream_source=structural['shared_upstream_source'],
+        probe_threshold=defaults['probe_threshold'], borderline_band=defaults['borderline_band'],
+    )
+    for key in plan['retrain_individually']:
+        if key not in trained:
+            trained[key] = run_scores(retrained[key])
+    test_offset = trained['all']['test'] - fixed_scores['all']['test'] if 'all' in trained else None
+    results = {}
+    for key in pathways:
+        test_rel = baseline['test'] - fixed_scores[key]['test']
+        if key in trained:
+            test_cost = baseline['test'] - trained[key]['test']
+            source = 'retrained'
+        else:
+            test_cost = test_rel - test_offset
+            source = 'calibrated_control'
+        results[key] = {
+            'reliance': test_rel, 'necessity_estimate': test_cost, 'source': source,
+            'keep': test_cost >= defaults['decision_threshold'],
+        }
+    report = {
+        'decision_split': decision_split, 'seeds': list(seeds), 'structural': structural,
+        'protocol': plan, 'test_control_offset': test_offset, 'test_pathways': results,
+    }
+    out = Path(args.output_dir) / f'{args.suite}_{args.dataset}_{args.protocol}_protocol.json'
+    out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    print(out)
 
 
 def suite_new_corpora(args, seeds):
@@ -440,6 +475,15 @@ def suite_rq3(args, seeds):
     """Table 4, Fig. 7, Fig. 8a, Appendix C.2-C.3: heads, component ablations, backbones, conditioning."""
     cmds = []
     for seed in seeds:
+        if args.dataset == 'M3ED':
+            for place in ('input', 'gate'):
+                for bmode in ('none', 'both'):
+                    cmds.append(build_base_cmd(
+                        args, seed, f'rq3_adf_{place}_{bmode}_s{seed}',
+                        ['--placement', place, '--expert-cond', 'additive', '--bias-mode', bmode],
+                        feature_set='affectdenseface',
+                    ))
+            continue
         for var in ('tamed', 'plain_moe', 'plain_moe_sup', 'dense_single', 'dense_two_path'):
             cmds.append(build_base_cmd(args, seed, f'rq3_var_{var}_{args.dataset}_s{seed}', [
                 '--variant', var, '--placement', 'gate', '--bias-mode', 'both',
@@ -449,13 +493,23 @@ def suite_rq3(args, seeds):
             ('no_bias', ['--bias-mode', 'none']),
             ('no_bottleneck', ['--no-bottleneck']),
             ('wo_balance', ['--no-balance']),
-            ('causal_mask', ['--causal-mask']),
-            ('stage1_bias', ['--stage1-bias', '--bias-mode', 'none']),
         ]
         for name, extra in ablations:
             cmds.append(build_base_cmd(args, seed, f'rq3_abl_{name}_{args.dataset}_s{seed}', [
                 '--placement', 'gate',
-            ] + extra))
+            ] + extra, feature_set='cached'))
+
+        for name, extra in (
+            ('plain_moe', ['--variant', 'plain_moe']),
+            ('plain_moe_sup', ['--variant', 'plain_moe_sup']),
+            ('causal_mask', ['--causal-mask']),
+        ):
+            for place in ('input', 'gate'):
+                for bmode in ('none', 'both'):
+                    tag = f'rq3_interaction_{name}_{args.dataset}_{place}_{bmode}_s{seed}'
+                    cmds.append(build_base_cmd(args, seed, tag, [
+                        '--placement', place, '--expert-cond', 'additive', '--bias-mode', bmode,
+                    ] + extra, feature_set='cached'))
 
         # Expert count sweep N in {4, 8, 16, 32} (Appendix C.3)
         for n_exp in (4, 8, 16, 32):
@@ -464,7 +518,7 @@ def suite_rq3(args, seeds):
                     cmds.append(build_base_cmd(args, seed, f'rq3_N{n_exp}_{place}_{bmode}_{args.dataset}_s{seed}', [
                         '--placement', place, '--expert-cond', 'additive', '--bias-mode', bmode,
                         '--num-experts', str(n_exp),
-                    ]))
+                    ], feature_set='cached'))
 
         # Single-stream backbones (Fig. 7a)
         for bb in ('single_multimodal', 'single_text', 'bigru', 'bigru_skip'):
@@ -473,14 +527,33 @@ def suite_rq3(args, seeds):
                     cmds.append(build_base_cmd(args, seed, f'rq3_bb_{bb}_{place}_{bmode}_{args.dataset}_s{seed}', [
                         '--backbone', bb, '--hidden-dim', '256',
                         '--placement', place, '--expert-cond', 'additive', '--bias-mode', bmode,
-                    ]))
+                    ], feature_set='cached'))
+
+        if args.emoberta_features_template:
+            for place in ('input', 'gate'):
+                for bmode in ('none', 'both'):
+                    tag = f'rq3_emoberta_{args.dataset}_{place}_{bmode}_s{seed}'
+                    cmds.append(build_base_cmd(args, seed, tag, [
+                        '--placement', place, '--expert-cond', 'additive', '--bias-mode', bmode,
+                    ], feature_set='cached', text_template=args.emoberta_features_template))
 
         # Conditioning controls (i)-(v) (Appendix C.2 & Fig. 8a)
+        cond_split = ['--meld-split', 'MELD-C'] if args.dataset == 'MELD' else []
         for cond in ('shortcut', 'rank7', 'parallel', 'film', 'dynamic'):
             for bmode in ('none', 'both'):
                 cmds.append(build_base_cmd(args, seed, f'rq3_cond_{cond}_{bmode}_{args.dataset}_s{seed}', [
                     '--placement', 'input', '--expert-cond', cond, '--bias-mode', bmode,
-                ]))
+                ] + cond_split, feature_set='cached'))
+        for bmode in ('none', 'both'):
+            stage1_summary = 'phi' if bmode == 'both' else 'zero'
+            cmds.append(build_base_cmd(args, seed, f'rq3_cond_stage1_{bmode}_{args.dataset}_s{seed}', [
+                '--placement', 'input', '--expert-cond', 'additive', '--bias-mode', 'none',
+                '--stage1-bias', '--stage1-summary', stage1_summary,
+            ] + cond_split, feature_set='cached'))
+            for place in ('gate', 'joint'):
+                cmds.append(build_base_cmd(args, seed, f'rq3_cond_{place}_{bmode}_{args.dataset}_s{seed}', [
+                    '--placement', place, '--expert-cond', 'additive', '--bias-mode', bmode,
+                ] + cond_split, feature_set='cached'))
 
         # Learning-rate grid for INPUT conditioning controls on MELD-C (Appendix C.2)
         if args.dataset == 'MELD':
@@ -488,17 +561,9 @@ def suite_rq3(args, seeds):
                 for cond in ('additive', 'dynamic', 'film'):
                     cmds.append(build_base_cmd(args, seed, f'rq3_lr_{cond}_{lr}_{args.dataset}_s{seed}', [
                         '--placement', 'input', '--expert-cond', cond, '--bias-mode', 'both', '--lr', str(lr),
-                    ]))
+                        '--meld-split', 'MELD-C',
+                    ], feature_set='cached'))
 
-        # M3ED AffectDenseFace control (Fig. 7b & Appendix C.3)
-        if args.dataset == 'M3ED':
-            for place in ('input', 'gate'):
-                for bmode in ('none', 'both'):
-                    cmds.append(build_base_cmd(
-                        args, seed, f'rq3_adf_{place}_{bmode}_s{seed}',
-                        ['--placement', place, '--expert-cond', 'additive', '--bias-mode', bmode],
-                        feature_set='affectdenseface',
-                    ))
     return cmds
 
 
@@ -531,16 +596,21 @@ def parse_args():
         ],
     )
     parser.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'EmoryNLP'])
-    parser.add_argument('--meld-split', default='MELD-F', choices=['MELD-F', 'MELD-C', 'MELD-P'])
+    parser.add_argument('--meld-split', choices=['MELD-F', 'MELD-C', 'MELD-P'])
     parser.add_argument('--feature-set', default='auto', choices=['auto', 'wavlm_clip', 'sdt', 'cached', 'affectdenseface', 'roberta'])
     parser.add_argument('--session-cond', default='dynamic', choices=['dynamic', 'additive'])
     parser.add_argument('--data-dir', default='data')
     parser.add_argument('--output-dir', default='results')
     parser.add_argument('--config', default=DEFAULT_CONFIG)
+    parser.add_argument('--data-path-template', help='Pickle path with {dataset}, {feature_set}, {meld_split}, {session}, {seed}')
+    for modality in ('text', 'audio', 'visual'):
+        parser.add_argument(f'--{modality}-features-template', help='Feature path with the same fields as --data-path-template')
+    parser.add_argument('--emoberta-features-template', help='Enable the EmoBERTa backbone control using these text features')
     parser.add_argument('--seeds', nargs='+', type=int, default=None)
     parser.add_argument('--fifteen-seeds', action='store_true')
     parser.add_argument('--no-cuda', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--protocol', choices=('valid', 'test'), help='Run the two-part check using scores from this split')
     return parser.parse_args()
 
 
@@ -548,6 +618,7 @@ def main():
     args = parse_args()
     with open(args.config, 'r', encoding='utf-8') as f:
         cfg = json.load(f)
+    args.dataset_configs = cfg['datasets']
     if args.seeds is not None:
         seeds = args.seeds
     elif args.fifteen_seeds:
@@ -559,26 +630,52 @@ def main():
         'rq1': suite_rq1,
         'rq2': suite_rq2,
         'source': suite_source,
-        'fourpath': suite_fourpath,
-        'fourpath_unfrozen': suite_fourpath_unfrozen,
-        'sixpath': suite_sixpath,
+        **{
+            name: (lambda args, seeds, suite=name: multi_path_commands(args, seeds, suite)[-1])
+            for name in ('fourpath', 'fourpath_unfrozen', 'sixpath')
+        },
         'new_corpora': suite_new_corpora,
         'rq3': suite_rq3,
         'sessions': suite_sessions,
     }
+    english = args.dataset in ('IEMOCAP', 'MELD')
+    multimodal = english or args.dataset == 'M3ED'
+    supported = {
+        'rq1': multimodal, 'rq2': multimodal, 'source': english,
+        'fourpath': multimodal, 'fourpath_unfrozen': english,
+        'sixpath': args.dataset == 'MELD', 'new_corpora': True,
+        'rq3': multimodal, 'sessions': True,
+    }
+    if args.suite != 'all' and not supported[args.suite]:
+        raise ValueError(f'The paper does not run {args.suite} on {args.dataset}')
+    if args.protocol:
+        if args.suite not in ('rq2', 'fourpath', 'fourpath_unfrozen', 'sixpath'):
+            raise ValueError('--protocol applies to the rq2, fourpath, fourpath_unfrozen and sixpath suites')
+        if args.dry_run:
+            pathways, intact, fixed, retrained, _ = multi_path_commands(args, seeds, args.suite)
+            print('Intact and fixed-weight single removals')
+            for cmd in intact + [cmd for key in pathways for cmd in fixed[key]]:
+                print(subprocess.list2cmdline(cmd))
+            print('Conditional fixed-weight all-off evaluation and retraining')
+            for cmd in fixed['all'] + [cmd for commands in retrained.values() for cmd in commands]:
+                print(subprocess.list2cmdline(cmd))
+        else:
+            run_calibrated_suite(args, seeds, cfg['defaults'])
+        return
     if args.suite == 'all':
         cmds = []
         for key in (
             'rq1', 'rq2', 'source', 'fourpath', 'fourpath_unfrozen',
             'sixpath', 'new_corpora', 'rq3', 'sessions',
         ):
-            cmds.extend(builders[key](args, seeds))
+            if supported[key] and (key != 'sessions' or args.dataset == 'IEMOCAP'):
+                cmds.extend(builders[key](args, seeds))
     else:
         cmds = builders[args.suite](args, seeds)
 
     if args.dry_run:
         for cmd in cmds:
-            print(' '.join(cmd))
+            print(subprocess.list2cmdline(cmd))
         return
 
     for cmd in cmds:

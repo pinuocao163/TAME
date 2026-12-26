@@ -143,16 +143,50 @@ def _num_dialogues(seed_records):
     return len(seed_records)
 
 
+def align_dialogue_records(records_by_arm):
+    """Put every seed and arm in the same dialogue order before paired resampling."""
+    first_arm = next(iter(records_by_arm.values()))
+    if not first_arm or not _num_dialogues(first_arm[0]):
+        raise ValueError('Paired comparisons require at least one seed and one dialogue')
+    n_seeds = len(first_arm)
+    n_dialogues = _num_dialogues(first_arm[0])
+    expected_ids = None
+    uses_ids = None
+    aligned = {}
+    for arm, seeds in records_by_arm.items():
+        if len(seeds) != n_seeds:
+            raise ValueError(f'Arm {arm!r} has a different seed count')
+        aligned[arm] = []
+        for records in seeds:
+            if isinstance(records, dict) and 'confusion_matrices' in records:
+                records = [{'id': key, 'cm': cm} for key, cm in records['confusion_matrices'].items()]
+            if len(records) != n_dialogues:
+                raise ValueError(f'Arm {arm!r} has a different dialogue count')
+            ids = [str(record['id']) for record in records if 'id' in record]
+            if uses_ids is None:
+                uses_ids = bool(ids)
+            if uses_ids:
+                by_id = dict(zip(ids, records))
+                if len(by_id) != n_dialogues:
+                    raise ValueError(f'Arm {arm!r} has missing or duplicate dialogue IDs')
+                if expected_ids is None:
+                    expected_ids = sorted(by_id)
+                if set(by_id) != set(expected_ids):
+                    raise ValueError(f'Arm {arm!r} has different dialogue IDs')
+                records = [by_id[key] for key in expected_ids]
+            elif ids:
+                raise ValueError('Provide dialogue IDs in every arm or supply identical positional ordering')
+            aligned[arm].append(records)
+    return aligned
+
+
 def paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0.05, seed=42):
     """Paired whole-dialogue bootstrap CI (10,000 draws, Appendix B.2)."""
     arms = list(weights.keys())
+    records_by_arm = align_dialogue_records({a: records_by_arm[a] for a in arms})
     rng = np.random.RandomState(seed)
     n_seeds = len(records_by_arm[arms[0]])
     n_dlg = _num_dialogues(records_by_arm[arms[0]][0])
-    for a in arms:
-        assert len(records_by_arm[a]) == n_seeds
-        assert _num_dialogues(records_by_arm[a][0]) == n_dlg
-
     n_classes = _infer_n_classes({a: records_by_arm[a] for a in arms})
     stats = {a: [_precompute_dialogue_stats(s, n_classes) for s in records_by_arm[a]] for a in arms}
 
@@ -181,13 +215,10 @@ def paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0
 def crossed_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0.05, seed=42):
     """Crossed bootstrap CI resampling both dialogues and seed indices independently (Appendix B.2)."""
     arms = list(weights.keys())
+    records_by_arm = align_dialogue_records({a: records_by_arm[a] for a in arms})
     rng = np.random.RandomState(seed)
     n_seeds = len(records_by_arm[arms[0]])
     n_dlg = _num_dialogues(records_by_arm[arms[0]][0])
-    for a in arms:
-        assert len(records_by_arm[a]) == n_seeds
-        assert _num_dialogues(records_by_arm[a][0]) == n_dlg
-
     n_classes = _infer_n_classes({a: records_by_arm[a] for a in arms})
     stats = {a: [_precompute_dialogue_stats(s, n_classes) for s in records_by_arm[a]] for a in arms}
 
@@ -432,7 +463,7 @@ def fit_power_law_exponent(settings_estimands, include_both=False):
 
 def check_calibration_protocol(
     rel_singles,
-    rec_all,
+    rec_all=None,
     rec_singles=None,
     rec_probe=None,
     keeps_param_count=True,
@@ -444,14 +475,13 @@ def check_calibration_protocol(
     """Two-part calibration check and failure-inclusive run-budget protocol (Section 4.4, Table 8, Table 9).
 
     Run-budget accounting (excluding the shared intact model):
-      - K <= 2: retrain all K pathways individually -> K models.
-      - K >= 3, structural check fails: reject before training control/probe -> K models.
-      - K >= 3, structural check passes, probe fails: all-off control + probe were trained;
+      - Structural check fails: reject before training control/probe -> K models.
+      - Structural check passes, probe fails: all-off control + probe were trained;
         reusing the probe and retraining the remaining K - 1 pathways requires K + 1 models.
-      - K >= 3, both checks pass: all-off control + probe + borderline non-probe pathways -> 2 + n_borderline models.
+      - Both checks pass: all-off control + probe + borderline non-probe pathways -> 2 + n_borderline models.
     """
-    if not rel_singles:
-        raise ValueError('rel_singles must be non-empty')
+    if len(rel_singles) < 2:
+        raise ValueError('Calibration requires at least two pathways')
 
     reasons = []
     if not keeps_param_count:
@@ -462,26 +492,26 @@ def check_calibration_protocol(
     structural_status = 'pass' if structural_pass else '+'.join(reasons)
 
     probe_key = max(rel_singles.keys(), key=lambda k: float(rel_singles[k]))
-    if rec_probe is None:
-        if rec_singles is None or probe_key not in rec_singles:
-            raise ValueError(f'Provide rec_probe or rec_singles containing probe key {probe_key!r}')
-        rec_probe = float(rec_singles[probe_key])
-    else:
-        rec_probe = float(rec_probe)
-    rec_all = float(rec_all)
+    if rec_probe is None and rec_singles is not None:
+        rec_probe = rec_singles.get(probe_key)
+    has_probe_data = rec_all is not None and rec_probe is not None
+    if structural_pass and not has_probe_data:
+        raise ValueError(f'Provide rec_all and recovery for probe {probe_key!r}')
+    rec_probe = float(rec_probe) if rec_probe is not None else None
+    rec_all = float(rec_all) if rec_all is not None else None
 
-    probe_gap = abs(rec_probe - rec_all)
-    probe_pass = bool(probe_gap <= float(probe_threshold))
+    probe_gap = abs(rec_probe - rec_all) if has_probe_data else None
+    probe_pass = probe_gap <= float(probe_threshold) + 1e-12 if has_probe_data else None
     accepted = bool(structural_pass and probe_pass)
 
     eta_control = rec_all
-    eta_pool = 0.5 * (rec_all + rec_probe)
-    cal_control = {k: float(v) - eta_control for k, v in rel_singles.items()}
-    cal_pooled = {k: float(v) - eta_pool for k, v in rel_singles.items()}
+    eta_pool = 0.5 * (rec_all + rec_probe) if has_probe_data else None
+    cal_control = {k: float(v) - eta_control for k, v in rel_singles.items()} if rec_all is not None else {}
+    cal_pooled = {k: float(v) - eta_pool for k, v in rel_singles.items()} if has_probe_data else {}
 
     lo, hi = float(borderline_band[0]), float(borderline_band[1])
     borderline = (
-        [k for k, v in cal_control.items() if k != probe_key and (lo <= v <= hi)]
+        [k for k, v in cal_control.items() if k != probe_key and (lo - 1e-12 <= v <= hi + 1e-12)]
         if accepted
         else []
     )
@@ -489,11 +519,7 @@ def check_calibration_protocol(
     k_count = len(rel_singles)
     all_retrain_models = k_count
     all_retrain_runs = k_count * int(n_seeds)
-    if k_count <= 2:
-        protocol_models = k_count
-        retrain_individually = list(rel_singles.keys())
-        control_trained = False
-    elif not structural_pass:
+    if not structural_pass:
         # Structural check rejects before training the all-off control or probe.
         protocol_models = k_count
         retrain_individually = list(rel_singles.keys())
@@ -519,7 +545,7 @@ def check_calibration_protocol(
         'probe_damage': float(rel_singles[probe_key]),
         'rec_probe': rec_probe,
         'rec_all': rec_all,
-        'probe_gap': float(probe_gap),
+        'probe_gap': probe_gap,
         'probe_threshold': float(probe_threshold),
         'probe_pass': probe_pass,
         'accepted': accepted,
@@ -607,15 +633,17 @@ def evaluate_check_suite(
 
         # Threshold-crossing check on non-probe pathways (using true Nec = Rel - Rec vs calibrated Nec_hat = Rel - Rec_all)
         other_crossings = []
+        ablation_wrong = 0
         for k in other_errors:
             nec_true = float(rel_s[k]) - float(rec_s[k])
             nec_hat = float(rel_s[k]) - rec_all
+            ablation_wrong += (float(rel_s[k]) >= decision_threshold) != (nec_true >= decision_threshold)
             if (nec_hat >= decision_threshold) != (nec_true >= decision_threshold):
                 other_crossings.append({
                     'pathway': k,
                     'Nec_true': nec_true,
                     'Nec_hat': nec_hat,
-                    'in_borderline': borderline_band[0] <= nec_hat <= borderline_band[1],
+                    'in_borderline': k in res['borderline_pathways'],
                 })
 
         per_setting.append({
@@ -627,6 +655,7 @@ def evaluate_check_suite(
             'other_pathways_errors': other_errors,
             'other_pathways_max_error': other_max,
             'other_pathways_threshold_crossings': other_crossings,
+            'other_pathways_ablation_wrong_decisions': ablation_wrong,
             'largest_error': largest_err,
             'errors': errors,
             'protocol': res,
@@ -661,7 +690,7 @@ def evaluate_check_suite(
         for row in per_setting:
             p = row['protocol']
             s_pass = p['structural_pass']
-            p_pass = p['probe_gap'] <= float(th)
+            p_pass = p['probe_gap'] <= float(th) + 1e-12
             has_large_other = row['other_pathways_max_error'] >= float(large_other_cutoff) - 1e-12
             if not s_pass:
                 struct_rej += 1
@@ -706,6 +735,7 @@ def evaluate_check_suite(
             'n_other_pathways': len(acc_kge4_other),
             'mae': float(np.mean(acc_kge4_other)) if acc_kge4_other else None,
             'max_err': float(np.max(acc_kge4_other)) if acc_kge4_other else None,
+            'ablation_wrong_decisions': sum(r['other_pathways_ablation_wrong_decisions'] for r in acc_kge4_rows),
             'threshold_crossings_before_borderline': len(acc_kge4_crossings),
             'threshold_crossings_after_borderline': len(acc_kge4_crossings_after_borderline),
             'crossing_details': acc_kge4_crossings,
@@ -1175,6 +1205,7 @@ def _is_dialogue_record_settings(settings_dict):
 
 def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000):
     arm_keys = ('F_11', 'F_01', 'F_10', 'F_00', 'T_01', 'T_10', 'T_00')
+    cells = align_dialogue_records({key: cells[key] for key in arm_keys})
     rng = np.random.RandomState(seed)
     n_seeds = len(cells['F_11'])
     n_dlg = _num_dialogues(cells['F_11'][0])
@@ -1184,7 +1215,6 @@ def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000):
     point_scores = {}
     ones = np.ones(n_dlg, dtype=np.float64)
     for ak in arm_keys:
-        assert len(cells[ak]) == n_seeds and _num_dialogues(cells[ak][0]) == n_dlg
         tp_l, fp_l, fn_l, sup_l = [], [], [], []
         seed_wf1s = []
         for s in range(n_seeds):
@@ -1854,6 +1884,7 @@ def _dialogue_confusion_tensor(arm_seeds, n_classes):
 def evaluate_subset_contrasts(records_by_arm, weights, n_classes=None, n_draws=10000, alpha=0.05, seed=42):
     """Subset contrasts (emotion shifts vs stable turns; speaker switches vs same) with class-proportion matching (Appendix C.3)."""
     arms = list(weights.keys())
+    records_by_arm = align_dialogue_records({a: records_by_arm[a] for a in arms})
     if n_classes is None:
         n_classes = _infer_n_classes({a: records_by_arm[a] for a in arms})
 

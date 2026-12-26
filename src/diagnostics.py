@@ -5,15 +5,13 @@ import torch
 from .metrics import branch_stability_bound
 
 
-def _count_non_bias_scalar_params(model):
-    """Count parameters excluding the scalar relational bias scales (raw_w_spk, raw_w_dist)."""
+def _non_bias_param_shapes(model):
+    """Record parameter shapes except for the scalar relational bias scales."""
     scalar_bias_suffixes = ('raw_w_spk', 'raw_w_dist', 'expert_raw_w_spk', 'expert_raw_w_dist')
-    total = 0
-    for name, param in model.named_parameters():
-        if name.endswith(scalar_bias_suffixes) and param.numel() == 1:
-            continue
-        total += int(param.numel())
-    return total
+    return {
+        name: param.shape for name, param in model.named_parameters()
+        if not (name.rsplit('.', 1)[-1] in scalar_bias_suffixes and param.numel() == 1)
+    }
 
 
 def inspect_structural_check(model_intact, retrained_models=None, removal_kind='bias'):
@@ -29,17 +27,19 @@ def inspect_structural_check(model_intact, retrained_models=None, removal_kind='
          while added pathways are parameter-preserving bias removals on existing attention/gate layers.
     """
     intact_total = int(sum(p.numel() for p in model_intact.parameters()))
-    intact_non_bias = _count_non_bias_scalar_params(model_intact)
+    intact_shapes = _non_bias_param_shapes(model_intact)
+    intact_non_bias = sum(shape.numel() for shape in intact_shapes.values())
 
     # 1. Parameter-count preservation across retrained removal variants
     param_deltas = {}
     keeps_param_count = True
     if retrained_models:
         for pname, mod in retrained_models.items():
-            cand_non_bias = _count_non_bias_scalar_params(mod)
+            candidate_shapes = _non_bias_param_shapes(mod)
+            cand_non_bias = sum(shape.numel() for shape in candidate_shapes.values())
             delta = cand_non_bias - intact_non_bias
             param_deltas[pname] = int(delta)
-            if delta != 0:
+            if candidate_shapes != intact_shapes:
                 keeps_param_count = False
     elif removal_kind == 'whole':
         # Infer from intact model alone: dynamic/non-additive expert conditioners are dropped in GATE.
@@ -54,7 +54,7 @@ def inspect_structural_check(model_intact, retrained_models=None, removal_kind='
     moe_layers = list(model_intact.iter_moe_layers())
     separate_layers = [
         idx for idx, layer in enumerate(moe_layers)
-        if getattr(layer, 'separate_stage2', False) or getattr(layer, 'expert_q', None) is not None
+        if len(layer.summary_sources()) > 1
     ]
     shared_upstream_source = len(separate_layers) == 0
 

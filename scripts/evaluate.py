@@ -18,6 +18,7 @@ from src.metrics import (
     _num_dialogues,
     _precompute_dialogue_stats,
     _wf1_from_stats,
+    align_dialogue_records,
     bonferroni_alpha,
     compare_redundancy_estimators_bootstrap,
     crossed_bootstrap_ci,
@@ -395,8 +396,8 @@ def cmd_subsets(args):
 
 
 def cmd_loo(args):
-    arm_a = load_arm_records(args.arm_a)
-    arm_b = load_arm_records(args.arm_b)
+    arms = align_dialogue_records({'a': load_arm_records(args.arm_a), 'b': load_arm_records(args.arm_b)})
+    arm_a, arm_b = arms['a'], arms['b']
     n_seeds = len(arm_a)
     n_dlg = _num_dialogues(arm_a[0])
     n_classes = _infer_n_classes({'a': arm_a, 'b': arm_b})

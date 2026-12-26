@@ -76,11 +76,11 @@ def compute_calibration_metrics(probs, labels, n_bins=15):
 
 def get_train_valid_sampler(trainset, valid_ratio=0.1, seed=42):
     size = len(trainset)
-    idx = list(range(size))
+    idx = sorted(range(size), key=lambda i: str(trainset.keys[i]))
     rng = np.random.RandomState(seed)
     rng.shuffle(idx)
     split = int(valid_ratio * size)
-    return SubsetRandomSampler(idx[split:]), SubsetRandomSampler(idx[:split])
+    return SubsetRandomSampler(idx[split:]), idx[:split]
 
 
 def build_loaders(args, ds_cfg):
@@ -195,13 +195,7 @@ def build_loaders(args, ds_cfg):
                 validset, batch_size=batch_size, shuffle=False, collate_fn=validset.collate_fn
             )
         else:
-            train_sampler, valid_sampler = get_train_valid_sampler(trainset, args.valid_ratio, args.seed)
-            train_loader = DataLoader(
-                trainset, batch_size=batch_size, sampler=train_sampler, collate_fn=trainset.collate_fn, generator=gen
-            )
-            valid_loader = DataLoader(
-                trainset, batch_size=batch_size, sampler=valid_sampler, collate_fn=trainset.collate_fn
-            )
+            raise ValueError(f'{args.meld_split} requires the fixed validation dialogue IDs in the feature pickle')
         test_loader = DataLoader(
             testset, batch_size=batch_size, shuffle=False, collate_fn=testset.collate_fn
         )
@@ -492,7 +486,7 @@ def run_epoch(
                         + loss_ce(a_lp.reshape(-1, n_classes), flat_label, flat_mask)
                         + loss_ce(v_lp.reshape(-1, n_classes), flat_label, flat_mask)
                     )
-                    kl_target = kl_all.detach().reshape(-1, n_classes)
+                    kl_target = kl_all.reshape(-1, n_classes)
                     view_kl = (
                         loss_kl(kl_t.reshape(-1, n_classes), kl_target, flat_mask, t_u.reshape(-1, 1))
                         + loss_kl(kl_a.reshape(-1, n_classes), kl_target, flat_mask, a_u.reshape(-1, 1))
@@ -594,7 +588,7 @@ def parse_args():
         default='IEMOCAP',
         choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'EmoryNLP'],
     )
-    parser.add_argument('--meld-split', default='MELD-F', choices=['MELD-F', 'MELD-C', 'MELD-P'])
+    parser.add_argument('--meld-split', choices=['MELD-F', 'MELD-C', 'MELD-P'])
     parser.add_argument('--test-session', type=int, default=5, choices=[1, 2, 3, 4, 5])
     parser.add_argument(
         '--feature-set',
@@ -719,6 +713,8 @@ def resolve_defaults(args, cfg):
     if feat_set not in ds_cfg['feature_dims']:
         raise ValueError(f'Feature set {feat_set} is not defined for dataset {args.dataset}')
     dims = ds_cfg['feature_dims'][feat_set]
+    if args.dataset == 'MELD' and args.meld_split is None:
+        args.meld_split = 'MELD-P' if feat_set in ('cached', 'sdt') else ds_cfg['default_split']
 
     if args.backbone == 'auto':
         args.backbone = ds_cfg.get('default_backbone', 'multimodal_9branch')
@@ -771,6 +767,10 @@ def resolve_defaults(args, cfg):
 
 def main():
     args = parse_args()
+    if args.eval_only and not args.load_ckpt:
+        raise ValueError('--eval-only requires --load-ckpt')
+    if args.freeze_attn and not args.load_ckpt:
+        raise ValueError('--freeze-attn requires a trained attention checkpoint via --load-ckpt')
     cfg = load_config(args.config)
     ds_cfg = resolve_defaults(args, cfg)
 
@@ -785,7 +785,14 @@ def main():
         load_checkpoint_into_model(model, args.load_ckpt, args.freeze_attn, args.eval_only, device)
 
     use_class_weights = ds_cfg.get('class_weight', False) and not args.no_class_weight
-    ce_weight = torch.FloatTensor(ds_cfg['class_weights']).to(device) if use_class_weights else None
+    ce_weight = None
+    if use_class_weights:
+        dataset = train_loader.dataset
+        train_indices = getattr(train_loader.sampler, 'indices', range(len(dataset)))
+        labels_by_dialogue = getattr(dataset, 'video_labels', getattr(dataset, 'labels', None))
+        labels = [label for i in train_indices for label in labels_by_dialogue[dataset.keys[i]]]
+        counts = torch.bincount(torch.as_tensor(labels, dtype=torch.long), minlength=ds_cfg['n_classes'])
+        ce_weight = (1.0 / counts.clamp_min(1)).to(device)
     loss_ce = MaskedNLLLoss(ce_weight)
     loss_kl = MaskedKLDivLoss(reliability_floor=args.reliability_floor)
     loss_edl = MaskedEvidentialLoss(kl_weight=args.edl_kl_weight)

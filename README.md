@@ -16,14 +16,14 @@ This repository implements:
   - Source controls (frozen attention, separate second-stage attention, orthogonal placebo perturbation), unfrozen RoBERTa text encoder, DailyDialog and EmoryNLP validation corpora, and multi-pathway calibration at $K = 4$ (router, experts, first-stage attention, view fusion) and $K = 6$ (adding branch-gate biases and splitting first-stage biases into text vs. audio/video).
   - The **two-part calibration check** (Section 4.4 & Table 9a/b): executable pre-training computational-graph structural check (`scripts/evaluate.py structural-check`), empirical largest-damage probe check ($|\mathrm{Rec}(k^*) - \mathrm{Rec}(S_{\text{all}})| \le 0.08$), borderline-band individual retraining ($[0.10, 0.20]$), validation-frozen protocol evaluation (`val-frozen-protocol`), failure-inclusive multi-pathway budget accounting ($K + 1$ models when structural passes and probe fails; `130` vs. `100` runs across all six $K \ge 4$ settings), and offset-source comparisons (Table 9b).
 - **Encoders, Language Models & Statistical Inference (Appendix B.1–B.3, C.3 & D)**:
-  - Feature extraction and fine-tuning scripts for RoBERTa-Large, Chinese RoBERTa-wwm-ext, EmoBERTa, WavLM-Large, and CLIP ViT-L/14 (`scripts/extract_features.py`), plus Qwen2.5-Omni-7B frozen-head, LoRA, and greedy generative scoring (`scripts/train_omni.py`).
+  - Feature extraction and fine-tuning for RoBERTa-Large, Chinese RoBERTa-wwm-ext, EmoBERTa, WavLM-Large, and CLIP ViT-L/14 (`scripts/extract_features.py`). The Qwen2.5-Omni-7B entry point supports Thinker feature extraction, frozen heads, LoRA, and greedy generative evaluation (`scripts/train_omni.py`).
   - Paired and crossed whole-dialogue/seed bootstrap CIs (10,000 draws) accepting either `*_dialogues.pk` files or exported `confusion_matrices.json` directly, Bonferroni correction ($m = 4$, 98.75\% CIs), non-inferiority testing ($\delta_{\text{NI}} = 0.15$), TOST equivalence testing ($\pm 0.10$ at 90\% CI), Table 7a reliability and keep/drop decision error reporting both fixed full-sample reference and paired per-draw retrained reference, subset contrasts with class-proportion-matched reweighted confusion matrices, and fixed-weight routing stability bounds (Appendix A.2).
 
 ## Methodology Summary
 
 1. **Two Stages of Dialogue Context (Section 3.2)**: Modality projections with sinusoidal positions and local speaker embeddings form $U^m \in \mathbb{R}^{L \times d}$ ($m \in \{T, A, V\}$, $d = 128$; $d = 256$ single-stream). Nine directed 8-head attention branches compute utterance states $X^{p \to q} = U^q + \mathrm{Drop}(\mathrm{MHA}(U^q, U^p, U^p))$ (Eq. 1). A single-head second-stage attention layer builds summary $h_r = (A_r V)_i$ with relational bias $\Phi_{ij} = w_s \mathbf{1}[s_i = s_j] - w_t |i - j|$ ($w_s, w_t > 0$, softplus-parameterized, initialized at $1.0$ and $0.1$; $r = 0$ removes the bias while keeping content attention; Eqs. 2–3).
 2. **Context-Routed Mixture of Experts (Section 3.3)**: A router $g(u) = \mathrm{softmax}(u W_g + b_g)$ weights $N = 8$ experts (four bottleneck experts $\mathcal{B}$ passing through a Gaussian VIB and four direct experts $\mathcal{D}$; Eq. 5) across three placements (Eq. 4): `input` (experts read $h$), `joint` (router and experts read $h$), and `gate` (router only reads $h$). By default, `input` and `joint` use dynamic experts reading $x + \sigma([x, h] U_d + b_d) \odot h$ (+0.30M params); `--expert-cond additive` keeps all placements at identical size.
-3. **Calibrated Ablation & Two-Part Check (Section 4.4)**: Under shared recovery ($\mathrm{Rec}(S) = \eta + \epsilon_S$), one all-off retrained control estimates $\hat{\eta} = \mathrm{Rec}(S_{\text{all}})$, calibrating pathway costs and redundancy via $\widehat{\mathrm{Nec}}(a) = \mathrm{Rel}(a) - \hat{\eta}$ and $\hat{O} = O_F + \hat{\eta}$ (Eq. 13). For $K \ge 3$, the protocol checks structure (preserved parameter count and shared upstream source), trains the largest-damage probe $k^* = \arg\max_k \mathrm{Rel}(k)$ alongside $S_{\text{all}}$, accepts if $|\mathrm{Rec}(k^*) - \mathrm{Rec}(S_{\text{all}})| \le 0.08$, and individually retrains any pathway whose calibrated cost falls in $[0.10, 0.20]$.
+3. **Calibrated Ablation & Two-Part Check (Section 4.4)**: Under shared recovery ($\mathrm{Rec}(S) = \eta + \epsilon_S$), one all-off retrained control estimates $\hat{\eta} = \mathrm{Rec}(S_{\text{all}})$, calibrating pathway costs and redundancy via $\widehat{\mathrm{Nec}}(a) = \mathrm{Rel}(a) - \hat{\eta}$ and $\hat{O} = O_F + \hat{\eta}$ (Eq. 13). The protocol checks parameter preservation and shared summary sources before training the control and the largest-damage probe $k^* = \arg\max_k \mathrm{Rel}(k)$. It accepts if $|\mathrm{Rec}(k^*) - \mathrm{Rec}(S_{\text{all}})| \le 0.08$ and individually retrains any remaining pathway whose calibrated cost falls in $[0.10, 0.20]$. A failed check triggers individual retraining of every pathway, reusing the probe if it was already trained.
 
 ## Environment and Dependencies
 
@@ -112,8 +112,8 @@ python scripts/prepare_m3ed.py \
 Run 5-seed TAMED (`gate` placement, WavLM + CLIP default):
 
 ```bash
-bash scripts/run_iemocap.sh
-bash scripts/run_meld.sh
+TEXT_FEATURES_TEMPLATE='path/to/iemocap_s{seed}.pt' bash scripts/run_iemocap.sh
+TEXT_FEATURES_TEMPLATE='path/to/meld_s{seed}.pt' bash scripts/run_meld.sh
 bash scripts/run_m3ed.sh
 ```
 
@@ -209,7 +209,7 @@ python scripts/evaluate.py single-seed --input-json rq2_per_seed.json
 # Parameter count, latency, and peak memory (Appendix C.3)
 python scripts/evaluate.py profile --dataset IEMOCAP --feature-set cached --variant tamed
 
-# Qwen2.5-Omni-7B matched dense vs. 8-expert head budget & greedy generative scoring (Appendix B.1 & C.3)
+# Qwen2.5-Omni-7B matched dense vs. 8-expert head budget and greedy generative scoring
 python scripts/train_omni.py head-summary --d-in 3584 --hidden-dim 256 --n-classes 6
 python scripts/train_omni.py score-generative --predictions-json omni_preds.json
 
@@ -219,7 +219,7 @@ python scripts/plot_figures.py --rq2-json results/table6_rq2_summary.json --out-
 
 ## Reproducing Paper Experiments
 
-Use `scripts/run_experiments.py` to preview (`--dry-run`) or run every experiment matrix in the paper:
+Use `scripts/run_experiments.py` to preview (`--dry-run`) or train the TAMED experiment matrices. The prior-system comparisons in Table 4 use their respective external implementations.
 
 | Suite (`--suite`) | Paper Coverage |
 | --- | --- |
@@ -242,6 +242,29 @@ python scripts/run_experiments.py --suite source --dataset MELD --meld-split MEL
 python scripts/run_experiments.py --suite fourpath --dataset IEMOCAP --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite sixpath --dataset MELD --meld-split MELD-F --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite new_corpora --dry-run
+```
+
+Pass `--text-features-template` for per-fold and per-seed snapshots. `--data-path-template`, `--audio-features-template`, and `--visual-features-template` accept the same `{dataset}`, `{feature_set}`, `{meld_split}`, `{session}`, and `{seed}` fields. MELD defaults to `MELD-F` for WavLM/CLIP and `MELD-P` for cached features. The `rq3` suite accepts `--emoberta-features-template` for the EmoBERTa control.
+
+```bash
+python scripts/run_experiments.py --suite fourpath --dataset MELD \
+  --protocol test --text-features-template 'features/{dataset}/{meld_split}/roberta_s{seed}.pt' \
+  --output-dir results/meld_fourpath
+```
+
+`--protocol test` reproduces the check based on the selected split's W-F1. `--protocol valid` freezes the probe, acceptance decision, and borderline cases on validation before calculating the test estimates. Both modes support `rq2` for two bias pathways, `fourpath`, `fourpath_unfrozen`, and `sixpath`. The JSON report records the runs counted by the protocol and the source of each final estimate. Running without `--protocol` produces the full matrix for retrospective error comparisons.
+
+### Qwen2.5-Omni-7B
+
+Use a Transformers release with `Qwen2_5OmniThinkerForConditionalGeneration`, plus `qwen-omni-utils` and the media decoding dependencies. LoRA also requires PEFT. A manifest contains `label_names` and `dialogues`. Each dialogue contains `dialogue_id`, `split`, and an ordered `utterances` list. Each utterance contains `text`, `speaker`, integer `label`, and paths `audio` and `video` to its media clips. The frozen head accepts an exported Thinker feature map with the same dialogue IDs and turn order. Supply the frozen head's epochs, batch size, and learning rate explicitly. Its default expert width is calculated from the paper's approximate 1.62M parameter budget and can be set with `--expert-width`.
+
+```bash
+python scripts/train_omni.py extract --manifest-json omni.json --out omni_features.pt
+python scripts/train_omni.py lora --manifest-json omni.json --n-speakers 2 \
+  --placement input --seed 42 --out omni_input_s42.pt
+python scripts/train_omni.py lora --manifest-json omni.json --n-speakers 2 \
+  --generative --seed 42 --out omni_gen_s42.pt
+python scripts/train_omni.py generate --manifest-json omni.json --adapter omni_gen_s42.pt --out omni_preds.json
 ```
 
 ## License

@@ -30,16 +30,16 @@ class MaskedKLDivLoss(nn.Module):
         self.reliability_floor = float(reliability_floor)
 
     def forward(self, log_pred, target, mask, u_student=None):
-        mask_ = mask.view(-1, 1)
-        loss_elements = self.loss(log_pred * mask_, target * mask_)
+        valid = mask.reshape(-1).bool()
+        loss_elements = self.loss(log_pred[valid], target[valid])
         loss_per_sample = loss_elements.sum(dim=-1)
         if u_student is not None:
-            u_detached = u_student.detach().squeeze(-1)
+            u_detached = u_student.detach().reshape(-1)[valid]
             weight = torch.clamp(1.0 - u_detached, min=self.reliability_floor)
         else:
             weight = torch.ones_like(loss_per_sample)
         loss_per_sample = loss_per_sample * weight
-        denom = torch.sum(mask).clamp_min(1.0)
+        denom = valid.sum().clamp_min(1)
         return torch.sum(loss_per_sample) / denom
 
 
@@ -86,12 +86,12 @@ class MaskedNLLLoss(nn.Module):
         mask_ = mask.view(-1, 1)
         if self.weight is None:
             return self.loss(pred * mask_, target) / torch.sum(mask).clamp_min(1.0)
-        denom = torch.sum(self.weight[target] * mask_.squeeze()).clamp_min(1.0)
+        denom = torch.sum(self.weight[target] * mask_.reshape(-1)).clamp_min(torch.finfo(pred.dtype).tiny)
         return self.loss(pred * mask_, target) / denom
 
 
 def gelu(x):
-    return 0.5 * x * (1.0 + torch.tanh(math.sqrt(2.0 / math.pi) * (x + 0.044715 * torch.pow(x, 3))))
+    return F.gelu(x)
 
 
 def compute_dirichlet_alpha(logits, evidence_temp=1.0, centered=True):
@@ -485,6 +485,18 @@ class RelationalMoELayer(nn.Module):
     def clear_ablation_override(self):
         self.set_ablation_override()
 
+    def summary_sources(self):
+        """Identify the tensor producers read by the intact router and expert bank."""
+        sources = set()
+        if self.router_out is not None and self.router_summary != 'drop':
+            sources.add((self.router_q, self.router_k, self.router_v, self.router_summary))
+        if self.expert_summary != 'drop':
+            projections = (self.expert_q, self.expert_k, self.expert_v) if self.separate_stage2 else (
+                self.router_q, self.router_k, self.router_v
+            )
+            sources.add((*projections, self.expert_summary))
+        return sources
+
     def _compute_attn_summary(
         self,
         q,
@@ -711,9 +723,8 @@ class RelationalMoELayer(nn.Module):
             bal_weights = self._apply_topk(self.router_out(self.router_ln(r_bal_in))) * valid_float
         else:
             bal_weights = expert_weights
-        importance = bal_weights.sum(dim=(0, 1))
-        importance = importance / (importance.sum() + 1e-9)
-        moe_balance_loss = self.num_experts * torch.sum(importance ** 2) - 1.0
+        importance = bal_weights.sum(dim=(0, 1)) / valid_count
+        moe_balance_loss = (self.num_experts * importance.square().sum() - 1.0) * valid_mask.any()
 
         if self.shared_pre_ln:
             u_e = self.pre_ln_x(ex) + (self.pre_ln_h(h_e) if h_e is not None else 0.0)
@@ -725,6 +736,25 @@ class RelationalMoELayer(nn.Module):
 
         specific_out = torch.zeros_like(ex)
         shared_out = torch.zeros_like(ex)
+        if self.ungrouped and 0 < self.top_k < self.num_experts:
+            flat_weights = expert_weights.flatten(0, 1)
+            flat_u = u_e.flatten(0, 1)
+            flat_x = ex.flatten(0, 1)
+            flat_shortcut = shortcut.flatten(0, 1)
+            flat_h = h_e.flatten(0, 1) if h_e is not None else None
+            out = torch.zeros_like(flat_x)
+            for i, expert in enumerate(self.experts):
+                rows = flat_weights[:, i].nonzero(as_tuple=True)[0]
+                if rows.numel() == 0:
+                    continue
+                if self.expert_cond == 'parallel':
+                    values = expert(flat_x[rows], flat_h[rows] if flat_h is not None else None)
+                else:
+                    values = expert(flat_u[rows], shortcut=flat_shortcut[rows])
+                out = out.index_add(0, rows, values * flat_weights[rows, i, None])
+            zero = x.new_zeros(())
+            return out.reshape_as(ex), moe_balance_loss, zero, zero
+
         for i, expert in enumerate(self.experts):
             if self.expert_cond == 'parallel':
                 e_out = expert(ex, h_e)
@@ -790,7 +820,6 @@ class CrossModalAttention(nn.Module):
         self.linear_v = nn.Linear(model_dim, head_count * self.dim_per_head)
         self.linear_q = nn.Linear(model_dim, head_count * self.dim_per_head)
         self.softmax = nn.Softmax(dim=-1)
-        self.dropout = nn.Dropout(dropout)
         self.linear = nn.Linear(model_dim, model_dim)
 
         if stage1_bias:
@@ -845,8 +874,7 @@ class CrossModalAttention(nn.Module):
             scores = scores.masked_fill(causal, -1e10)
 
         attn = self.softmax(scores)
-        drop_attn = self.dropout(attn)
-        context = torch.matmul(drop_attn, value).transpose(1, 2).contiguous().view(
+        context = torch.matmul(attn, value).transpose(1, 2).contiguous().view(
             batch_size, -1, head_count * dim_per_head
         )
         return self.linear(context)
@@ -893,14 +921,9 @@ class MoEEncoderLayer(nn.Module):
         if layer_idx != 0:
             inputs_b = self.layer_norm(inputs_b)
         mask_2d = mask.unsqueeze(1)
-        if inputs_a.equal(inputs_b):
-            context = self.self_attn(
-                inputs_b, inputs_b, inputs_b, mask=mask_2d, spk_idx=spk_idx, bias_spk_idx=bias_spk_idx
-            )
-        else:
-            context = self.self_attn(
-                inputs_a, inputs_a, inputs_b, mask=mask_2d, spk_idx=spk_idx, bias_spk_idx=bias_spk_idx
-            )
+        context = self.self_attn(
+            inputs_a, inputs_a, inputs_b, mask=mask_2d, spk_idx=spk_idx, bias_spk_idx=bias_spk_idx
+        )
         out = self.dropout(context) + inputs_b
         expert_x = inputs_b if self.context_free_experts else None
         return self.moe_layer(out, spk_idx, valid_mask, bias_spk_idx=bias_spk_idx, expert_x=expert_x)
@@ -915,25 +938,19 @@ class MoEEncoder(nn.Module):
         self.moe_inter = nn.ModuleList(
             [MoEEncoderLayer(d_model, heads, d_ff, num_experts, dropout, **dict(moe_kwargs)) for _ in range(layers)]
         )
-        self.dropout = nn.Dropout(dropout)
 
     def forward(self, x_a, x_b, mask, speaker_emb, spk_idx, bias_spk_idx=None):
         t_balance = t_vib = t_mi = x_b.new_tensor(0.0)
-        if x_a.equal(x_b):
-            x_b = self.dropout(self.pos_emb(x_b, speaker_emb))
-            for i in range(self.layers):
-                x_b, bal, vib, mi = self.moe_inter[i](i, x_b, x_b, mask.eq(0), spk_idx, bias_spk_idx=bias_spk_idx)
-                t_balance = t_balance + bal
-                t_vib = t_vib + vib
-                t_mi = t_mi + mi
-        else:
-            x_a = self.dropout(self.pos_emb(x_a, speaker_emb))
-            x_b = self.dropout(self.pos_emb(x_b, speaker_emb))
-            for i in range(self.layers):
-                x_b, bal, vib, mi = self.moe_inter[i](i, x_a, x_b, mask.eq(0), spk_idx, bias_spk_idx=bias_spk_idx)
-                t_balance = t_balance + bal
-                t_vib = t_vib + vib
-                t_mi = t_mi + mi
+        self_attention = x_a is x_b
+        x_b = self.pos_emb(x_b, speaker_emb)
+        if not self_attention:
+            x_a = self.pos_emb(x_a, speaker_emb)
+        for i, layer in enumerate(self.moe_inter):
+            source = x_b if self_attention else x_a
+            x_b, bal, vib, mi = layer(i, source, x_b, mask.eq(0), spk_idx, bias_spk_idx=bias_spk_idx)
+            t_balance = t_balance + bal
+            t_vib = t_vib + vib
+            t_mi = t_mi + mi
         return x_b, t_balance, t_vib, t_mi
 
 
@@ -953,9 +970,6 @@ class UnimodalGatedFusion(nn.Module):
     ):
         super().__init__()
         self.fc = nn.Linear(hidden_size, hidden_size, bias=False)
-        if dataset == 'MELD':
-            self.fc.weight.data.copy_(torch.eye(hidden_size, hidden_size))
-            self.fc.weight.requires_grad = False
 
         self.gate_bias_mode = gate_bias_mode
         if gate_summary is not None:
@@ -1304,6 +1318,16 @@ class TAMEDModel(nn.Module):
                     param = getattr(layer.moe_layer, pname, None)
                     if isinstance(param, nn.Parameter):
                         param.requires_grad = False
+        self.attention_frozen = True
+        self.train(self.training)
+
+    def train(self, mode=True):
+        super().train(mode)
+        if getattr(self, 'attention_frozen', False):
+            for branch in self.branches:
+                for layer in branch.moe_inter:
+                    layer.dropout.eval()
+        return self
 
     def set_ablation_override(
         self,
@@ -1385,6 +1409,7 @@ class TAMEDModel(nn.Module):
         a_v_out = self.a_v_gate(a_v_out, spk_idx=spk_idx, valid_mask=valid_mask, bias_spk_idx=bias_spk_idx)
 
         t_transformer_out = self.features_reduce_t(torch.cat([t_t_out, a_t_out, v_t_out], dim=-1))
+        # Preserve the learned projection's channel layout in existing checkpoints.
         a_transformer_out = self.features_reduce_a(torch.cat([a_a_out, t_a_out, v_a_out], dim=-1))
         v_transformer_out = self.features_reduce_v(torch.cat([v_v_out, t_v_out, a_v_out], dim=-1))
 
@@ -1463,6 +1488,7 @@ class SingleStreamMoE(nn.Module):
         variant='tamed',
         dense_single_width=None,
         text_encoder=None,
+        expert_width=None,
     ):
         super().__init__()
         self.backbone = backbone
@@ -1477,7 +1503,6 @@ class SingleStreamMoE(nn.Module):
         in_dim = d_text if backbone == 'single_text' else (d_text + d_visual + d_audio)
         self.in_proj = nn.Linear(in_dim, hidden_dim)
         self.pos_emb = PositionalEncoding(hidden_dim)
-        self.in_drop = nn.Dropout(dropout)
 
         if backbone in ('bigru', 'bigru_skip'):
             self.stage1_gru = nn.GRU(
@@ -1492,15 +1517,16 @@ class SingleStreamMoE(nn.Module):
             )
         self.stage1_drop = nn.Dropout(dropout)
 
+        expert_width = hidden_dim if expert_width is None else expert_width
         if dense_single_width is None and variant == 'dense_single':
             # Match parameter budget of N ungrouped experts + router (Appendix B.1).
-            expert_params = num_experts * (2 * hidden_dim + 2 * (hidden_dim * hidden_dim + hidden_dim))
+            expert_params = num_experts * ((2 * hidden_dim + 1) * expert_width + 3 * hidden_dim)
             router_params = hidden_dim * num_experts + num_experts
             dense_single_width = matched_dense_width(expert_params + router_params, hidden_dim)
 
         self.moe_layer = RelationalMoELayer(
             hidden_dim,
-            hidden_dim,
+            expert_width,
             num_experts,
             dropout=dropout,
             placement=placement,
@@ -1545,6 +1571,16 @@ class SingleStreamMoE(nn.Module):
             param = getattr(self.moe_layer, pname, None)
             if isinstance(param, nn.Parameter):
                 param.requires_grad = False
+        self.attention_frozen = True
+        self.train(self.training)
+
+    def train(self, mode=True):
+        super().train(mode)
+        if getattr(self, 'attention_frozen', False):
+            self.stage1_drop.eval()
+            if self.stage1_gru is not None:
+                self.stage1_gru.eval()
+        return self
 
     def set_ablation_override(
         self,
@@ -1577,9 +1613,11 @@ class SingleStreamMoE(nn.Module):
         spk_emb = self.speaker_embeddings(spk_idx)
 
         raw = textf if self.backbone == 'single_text' else torch.cat([textf, visuf, acouf], dim=-1)
-        u = self.in_drop(self.pos_emb(self.in_proj(raw), spk_emb))
+        u = self.pos_emb(self.in_proj(raw), spk_emb)
         if self.stage1_gru is not None:
-            h1, _ = self.stage1_gru(u)
+            packed = nn.utils.rnn.pack_padded_sequence(u, dia_len, batch_first=True, enforce_sorted=False)
+            encoded, _ = self.stage1_gru(packed)
+            h1, _ = nn.utils.rnn.pad_packed_sequence(encoded, batch_first=True, total_length=u.size(1))
             x = (u + self.stage1_drop(h1)) if self.backbone == 'bigru_skip' else self.stage1_drop(h1)
         else:
             pad_mask = u_mask.eq(0).unsqueeze(1)

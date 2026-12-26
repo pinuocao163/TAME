@@ -36,7 +36,6 @@
       "lr": 1e-4,
       "temp": 1.0,
       "class_weight": true,
-      "class_weights": [11.527776, 6.924920, 4.388217, 6.227232, 7.830179, 3.957763],
       "default_backbone": "multimodal_9branch",
       "default_feature_set": "wavlm_clip",
       "pickle_name": "iemocap_multimodal_features.pkl",
