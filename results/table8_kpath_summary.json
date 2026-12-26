@@ -1,0 +1,132 @@
+{
+  "MELD-F_K4": {
+    "J": 67.11,
+    "F_singles": {
+      "router": 66.64,
+      "experts": 66.84,
+      "first_stage": 66.67,
+      "view_fusion": 66.73
+    },
+    "T_singles": {
+      "router": 66.85,
+      "experts": 67.03,
+      "first_stage": 66.92,
+      "view_fusion": 66.96
+    },
+    "F_all": 66.02,
+    "T_all": 66.21,
+    "shared_keys": ["router", "experts"],
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "n_seeds": 5
+  },
+  "S5_K4": {
+    "J": 74.09,
+    "F_singles": {
+      "router": 73.51,
+      "experts": 73.77,
+      "first_stage": 73.52,
+      "view_fusion": 73.62
+    },
+    "T_singles": {
+      "router": 73.75,
+      "experts": 73.99,
+      "first_stage": 73.81,
+      "view_fusion": 73.89
+    },
+    "F_all": 72.73,
+    "T_all": 72.96,
+    "shared_keys": ["router", "experts"],
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "n_seeds": 5
+  },
+  "M3ED_K4": {
+    "J": 58.00,
+    "F_singles": {
+      "router": 57.46,
+      "experts": 57.71,
+      "first_stage": 57.49,
+      "view_fusion": 57.57
+    },
+    "T_singles": {
+      "router": 57.69,
+      "experts": 57.92,
+      "first_stage": 57.75,
+      "view_fusion": 57.81
+    },
+    "F_all": 56.72,
+    "T_all": 56.93,
+    "shared_keys": ["router", "experts"],
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "n_seeds": 5
+  },
+  "MELD-F_K6": {
+    "J": 67.11,
+    "F_singles": {
+      "router": 66.65,
+      "experts": 66.84,
+      "first_stage_text": 66.68,
+      "first_stage_av": 66.83,
+      "view_fusion": 66.73,
+      "branch_gates": 66.66
+    },
+    "T_singles": {
+      "router": 66.86,
+      "experts": 67.03,
+      "first_stage_text": 66.92,
+      "first_stage_av": 67.05,
+      "view_fusion": 66.95,
+      "branch_gates": 66.88
+    },
+    "F_all": 65.75,
+    "T_all": 65.95,
+    "shared_keys": ["router", "experts"],
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "n_seeds": 5
+  },
+  "MELD-F_unfrozen_K4": {
+    "J": 67.11,
+    "F_singles": {
+      "router": 66.66,
+      "experts": 66.86,
+      "first_stage": 66.69,
+      "view_fusion": 66.75
+    },
+    "T_singles": {
+      "router": 66.97,
+      "experts": 67.06,
+      "first_stage": 66.98,
+      "view_fusion": 66.99
+    },
+    "F_all": 66.06,
+    "T_all": 66.26,
+    "shared_keys": ["router", "experts"],
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "n_seeds": 5
+  },
+  "S5_unfrozen_K4": {
+    "J": 74.09,
+    "F_singles": {
+      "router": 73.52,
+      "experts": 73.79,
+      "first_stage": 73.55,
+      "view_fusion": 73.64
+    },
+    "T_singles": {
+      "router": 73.89,
+      "experts": 74.03,
+      "first_stage": 73.91,
+      "view_fusion": 73.93
+    },
+    "F_all": 72.78,
+    "T_all": 73.02,
+    "shared_keys": ["router", "experts"],
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "n_seeds": 5
+  }
+}

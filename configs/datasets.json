@@ -21,7 +21,11 @@
     "dense_single_width": 1167,
     "dense_two_width": 518,
     "ni_margin": 0.15,
-    "tost_margin": 0.10
+    "decision_threshold": 0.15,
+    "tost_margin": 0.10,
+    "fixed_offset": 0.20,
+    "probe_threshold": 0.08,
+    "borderline_band": [0.10, 0.20]
   },
   "datasets": {
     "IEMOCAP": {
@@ -33,11 +37,13 @@
       "temp": 1.0,
       "class_weight": true,
       "class_weights": [11.527776, 6.924920, 4.388217, 6.227232, 7.830179, 3.957763],
-      "default_feature_set": "sdt",
+      "default_backbone": "multimodal_9branch",
+      "default_feature_set": "wavlm_clip",
       "pickle_name": "iemocap_multimodal_features.pkl",
       "feature_dims": {
+        "wavlm_clip": {"text": 1024, "audio": 1024, "visual": 768},
         "sdt": {"text": 1024, "audio": 1582, "visual": 342},
-        "wavlm_clip": {"text": 1024, "audio": 1024, "visual": 768}
+        "cached": {"text": 1024, "audio": 1582, "visual": 342}
       }
     },
     "MELD": {
@@ -48,12 +54,14 @@
       "lr": 5e-6,
       "temp": 8.0,
       "class_weight": false,
-      "default_feature_set": "sdt",
+      "default_backbone": "multimodal_9branch",
+      "default_feature_set": "wavlm_clip",
       "default_split": "MELD-F",
       "pickle_name": "meld_multimodal_features.pkl",
       "feature_dims": {
+        "wavlm_clip": {"text": 1024, "audio": 1024, "visual": 768},
         "sdt": {"text": 1024, "audio": 300, "visual": 342},
-        "wavlm_clip": {"text": 1024, "audio": 1024, "visual": 768}
+        "cached": {"text": 1024, "audio": 300, "visual": 342}
       }
     },
     "M3ED": {
@@ -64,6 +72,7 @@
       "lr": 2e-5,
       "temp": 4.0,
       "class_weight": false,
+      "default_backbone": "multimodal_9branch",
       "default_feature_set": "wavlm_clip",
       "pickle_name": "m3ed_multimodal_features.pkl",
       "series_split": {"train": 38, "valid": 7, "test": 11},
@@ -72,6 +81,36 @@
       "feature_dims": {
         "wavlm_clip": {"text": 768, "audio": 1024, "visual": 768},
         "affectdenseface": {"text": 768, "audio": 1024, "visual": 342}
+      }
+    },
+    "DailyDialog": {
+      "n_classes": 7,
+      "n_speakers": 2,
+      "batch_size": 16,
+      "epochs": 50,
+      "lr": 1e-4,
+      "temp": 1.0,
+      "class_weight": false,
+      "default_backbone": "single_text",
+      "default_feature_set": "roberta",
+      "pickle_name": "dailydialog_features.pkl",
+      "feature_dims": {
+        "roberta": {"text": 1024, "audio": 1, "visual": 1}
+      }
+    },
+    "EmoryNLP": {
+      "n_classes": 7,
+      "n_speakers": 9,
+      "batch_size": 8,
+      "epochs": 50,
+      "lr": 2e-5,
+      "temp": 1.0,
+      "class_weight": false,
+      "default_backbone": "single_text",
+      "default_feature_set": "roberta",
+      "pickle_name": "emorynlp_features.pkl",
+      "feature_dims": {
+        "roberta": {"text": 1024, "audio": 1, "visual": 1}
       }
     }
   }

@@ -1,0 +1,45 @@
+{
+  "description": "Reproducibility manifest for seed assignments, test dialogue counts, and exported per-dialogue confusion matrix paths (Appendix B.1 & B.2).",
+  "seeds": {
+    "primary_5_seed": [42, 43, 44, 45, 46],
+    "equivalence_15_seed": [42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56],
+    "qwen_omni_lora_3_seed": [42, 43, 44]
+  },
+  "corpora": {
+    "IEMOCAP_S5": {"n_classes": 6, "n_test_dialogues": 31, "n_test_utterances": 1623},
+    "MELD_F": {"n_classes": 7, "n_test_dialogues": 280, "n_test_utterances": 2610},
+    "MELD_C": {"n_classes": 7, "n_test_dialogues": 280, "n_test_utterances": 2610},
+    "MELD_P": {"n_classes": 7, "n_test_dialogues": 280, "n_test_utterances": 2610},
+    "M3ED": {"n_classes": 7, "n_test_dialogues": 179, "n_test_utterances": 4201, "n_test_series": 11},
+    "DailyDialog": {"n_classes": 7, "official_split": true},
+    "EmoryNLP": {"n_classes": 7, "official_split": true}
+  },
+  "bootstrap_protocol": {
+    "n_draws": 10000,
+    "bonferroni_m": 4,
+    "bonferroni_alpha": 0.0125,
+    "non_inferiority_margin": 0.15,
+    "tost_margin": 0.10,
+    "tost_alpha": 0.10,
+    "fixed_offset_baseline": 0.20,
+    "probe_threshold": 0.08,
+    "borderline_band": [0.10, 0.20]
+  },
+  "exported_confusion_matrix_schema": "supplement/schema_confusion_matrix.json",
+  "exported_subset_counts_schema": "supplement/schema_subset_counts.json",
+  "expected_arm_export_layout": {
+    "note": "After training with --save-dialogues and running scripts/evaluate.py export, pass each arm's confusion_matrices.json directly to scripts/evaluate.py compare, compare-contrast, reliability, redundancy-compare, or loo.",
+    "rq2_arm_keys": ["F_11", "F_01", "F_10", "F_00", "T_01", "T_10", "T_00"],
+    "example_dialogue_arms_json": {
+      "MELD-F": {
+        "F_11": "results/exported/MELD_F/F_11/confusion_matrices.json",
+        "F_01": "results/exported/MELD_F/F_01/confusion_matrices.json",
+        "F_10": "results/exported/MELD_F/F_10/confusion_matrices.json",
+        "F_00": "results/exported/MELD_F/F_00/confusion_matrices.json",
+        "T_01": "results/exported/MELD_F/T_01/confusion_matrices.json",
+        "T_10": "results/exported/MELD_F/T_10/confusion_matrices.json",
+        "T_00": "results/exported/MELD_F/T_00/confusion_matrices.json"
+      }
+    }
+  }
+}

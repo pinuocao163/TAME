@@ -3,7 +3,7 @@ set -euo pipefail
 
 DATA_DIR="${DATA_DIR:-data}"
 OUTPUT_DIR="${OUTPUT_DIR:-results/iemocap}"
-FEATURE_SET="${FEATURE_SET:-auto}"
+FEATURE_SET="${FEATURE_SET:-wavlm_clip}"
 
 for SEED in 42 43 44 45 46; do
   python scripts/train.py \

@@ -1,6 +1,6 @@
-from fractions import Fraction
+import json
+import pickle
 import numpy as np
-from scipy.optimize import linprog
 from sklearn.metrics import f1_score
 
 
@@ -28,12 +28,38 @@ def _flatten_dialogues(dialogue_records, idx=None):
 
 
 def _precompute_dialogue_stats(seed_records, n_classes):
+    """Extract per-dialogue (tp, fp, fn, sup) arrays from either raw dialogue records or confusion matrices."""
+    if isinstance(seed_records, dict) and 'confusion_matrices' in seed_records:
+        dlg_map = seed_records['confusion_matrices']
+        dlg_ids = sorted(dlg_map.keys())
+        n_dlg = len(dlg_ids)
+        tp = np.zeros((n_dlg, n_classes), dtype=np.float64)
+        fp = np.zeros((n_dlg, n_classes), dtype=np.float64)
+        fn = np.zeros((n_dlg, n_classes), dtype=np.float64)
+        sup = np.zeros((n_dlg, n_classes), dtype=np.float64)
+        for d, did in enumerate(dlg_ids):
+            cm = np.asarray(dlg_map[did], dtype=np.float64)
+            diag = np.diag(cm)
+            tp[d] = diag
+            fp[d] = cm.sum(axis=0) - diag
+            fn[d] = cm.sum(axis=1) - diag
+            sup[d] = cm.sum(axis=1)
+        return tp, fp, fn, sup
+
     n_dlg = len(seed_records)
     tp = np.zeros((n_dlg, n_classes), dtype=np.float64)
     fp = np.zeros((n_dlg, n_classes), dtype=np.float64)
     fn = np.zeros((n_dlg, n_classes), dtype=np.float64)
     sup = np.zeros((n_dlg, n_classes), dtype=np.float64)
     for d, rec in enumerate(seed_records):
+        if 'cm' in rec:
+            cm = np.asarray(rec['cm'], dtype=np.float64)
+            diag = np.diag(cm)
+            tp[d] = diag
+            fp[d] = cm.sum(axis=0) - diag
+            fn[d] = cm.sum(axis=1) - diag
+            sup[d] = cm.sum(axis=1)
+            continue
         y = np.asarray(rec['labels'], dtype=np.int64)
         p = np.asarray(rec['preds'], dtype=np.int64)
         for c in range(n_classes):
@@ -44,6 +70,41 @@ def _precompute_dialogue_stats(seed_records, n_classes):
             fn[d, c] = np.sum(yc & ~pc)
             sup[d, c] = np.sum(yc)
     return tp, fp, fn, sup
+
+
+def load_arm_records(paths):
+    """Load per-seed dialogue records from either `*_dialogues.pk` files or an exported `confusion_matrices.json`."""
+    if isinstance(paths, (str, bytes)):
+        paths = [paths]
+    if len(paths) == 1 and str(paths[0]).lower().endswith('.json'):
+        with open(paths[0], 'r', encoding='utf-8') as f:
+            payload = json.load(f)
+        if 'seeds' in payload:
+            seeds_out = []
+            for s_key in sorted(payload['seeds'].keys(), key=lambda x: int(x) if str(x).isdigit() else str(x)):
+                entry = payload['seeds'][s_key]
+                cm_map = entry['confusion_matrices']
+                dlgs = [{'id': did, 'cm': cm_map[did]} for did in sorted(cm_map.keys())]
+                seeds_out.append(dlgs)
+            return seeds_out
+    out = []
+    for p in paths:
+        if str(p).lower().endswith('.json'):
+            with open(p, 'r', encoding='utf-8') as f:
+                payload = json.load(f)
+            if 'confusion_matrices' in payload:
+                cm_map = payload['confusion_matrices']
+                out.append([{'id': did, 'cm': cm_map[did]} for did in sorted(cm_map.keys())])
+            elif 'seeds' in payload:
+                for s_key in sorted(payload['seeds'].keys(), key=lambda x: int(x) if str(x).isdigit() else str(x)):
+                    cm_map = payload['seeds'][s_key]['confusion_matrices']
+                    out.append([{'id': did, 'cm': cm_map[did]} for did in sorted(cm_map.keys())])
+            else:
+                out.append(payload)
+        else:
+            with open(p, 'rb') as f:
+                out.append(pickle.load(f))
+    return out
 
 
 def _wf1_from_stats(stats, weights):
@@ -61,6 +122,13 @@ def _infer_n_classes(records_by_arm):
     max_cls = 0
     for arm_seeds in records_by_arm.values():
         for seed_records in arm_seeds:
+            if isinstance(seed_records, dict) and 'confusion_matrices' in seed_records:
+                first_cm = next(iter(seed_records['confusion_matrices'].values()))
+                max_cls = max(max_cls, len(first_cm) - 1)
+                continue
+            if seed_records and isinstance(seed_records[0], dict) and 'cm' in seed_records[0]:
+                max_cls = max(max_cls, len(seed_records[0]['cm']) - 1)
+                continue
             y, p = _flatten_dialogues(seed_records)
             if y.size > 0:
                 max_cls = max(max_cls, int(y.max()))
@@ -69,14 +137,21 @@ def _infer_n_classes(records_by_arm):
     return max_cls + 1
 
 
+def _num_dialogues(seed_records):
+    if isinstance(seed_records, dict) and 'confusion_matrices' in seed_records:
+        return len(seed_records['confusion_matrices'])
+    return len(seed_records)
+
+
 def paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0.05, seed=42):
+    """Paired whole-dialogue bootstrap CI (10,000 draws, Appendix B.2)."""
     arms = list(weights.keys())
     rng = np.random.RandomState(seed)
     n_seeds = len(records_by_arm[arms[0]])
-    n_dlg = len(records_by_arm[arms[0]][0])
+    n_dlg = _num_dialogues(records_by_arm[arms[0]][0])
     for a in arms:
         assert len(records_by_arm[a]) == n_seeds
-        assert len(records_by_arm[a][0]) == n_dlg
+        assert _num_dialogues(records_by_arm[a][0]) == n_dlg
 
     n_classes = _infer_n_classes({a: records_by_arm[a] for a in arms})
     stats = {a: [_precompute_dialogue_stats(s, n_classes) for s in records_by_arm[a]] for a in arms}
@@ -104,13 +179,14 @@ def paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0
 
 
 def crossed_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0.05, seed=42):
+    """Crossed bootstrap CI resampling both dialogues and seed indices independently (Appendix B.2)."""
     arms = list(weights.keys())
     rng = np.random.RandomState(seed)
     n_seeds = len(records_by_arm[arms[0]])
-    n_dlg = len(records_by_arm[arms[0]][0])
+    n_dlg = _num_dialogues(records_by_arm[arms[0]][0])
     for a in arms:
         assert len(records_by_arm[a]) == n_seeds
-        assert len(records_by_arm[a][0]) == n_dlg
+        assert _num_dialogues(records_by_arm[a][0]) == n_dlg
 
     n_classes = _infer_n_classes({a: records_by_arm[a] for a in arms})
     stats = {a: [_precompute_dialogue_stats(s, n_classes) for s in records_by_arm[a]] for a in arms}
@@ -156,6 +232,7 @@ def bonferroni_alpha(alpha=0.05, m=4):
 
 
 def non_inferiority_test(ci, margin=0.15):
+    """Non-inferiority test: upper limit of 95% CI < margin (default 0.15, Section 5.1 & Appendix C.1)."""
     return {
         'margin': float(margin),
         'upper_95': float(ci['ci_high']),
@@ -164,6 +241,7 @@ def non_inferiority_test(ci, margin=0.15):
 
 
 def tost_equivalence_test(ci_90, margin=0.10):
+    """Two one-sided equivalence test: 90% CI strictly within [-margin, +margin] (Table 7b)."""
     return {
         'margin': float(margin),
         'ci_low_90': float(ci_90['ci_low']),
@@ -190,6 +268,7 @@ def inverse_variance_pool(estimates, z=1.959963984540054):
 
 
 def compute_placement_estimands(i_off, i_on, j_off, j_on, g_off, g_on):
+    """Placement bias gains and step contrasts R and E (Eq. 7 & Appendix C.1)."""
     g_i = i_on - i_off
     g_j = j_on - j_off
     g_g = g_on - g_off
@@ -201,16 +280,19 @@ def compute_placement_estimands(i_off, i_on, j_off, j_on, g_off, g_on):
         'G_GATE': g_g,
         'R': r_step,
         'E': e_step,
-        'D_R_minus_E': r_step - e_step,
+        'Delta_0': g_off - i_off,
+        'Delta_Phi': g_on - i_on,
         'Delta_int': g_g - g_i,
         'Delta_0_J_I': j_off - i_off,
         'Delta_Phi_J_I': j_on - i_on,
         'Delta_Phi_G_J': g_on - j_on,
         'Delta_Phi_G_I': g_on - i_on,
+        'Nec_experts_whole': j_on - g_on,
     }
 
 
 def compute_reliance_necessity_estimands(f_11, f_01, f_10, f_00, t_01, t_10, t_00):
+    """Reliance, necessity, recovery, redundancy O (control, probe, and pooled estimates), Omega, and gamma."""
     rel_a = f_11 - f_01
     rel_b = f_11 - f_10
     rel_ab = f_11 - f_00
@@ -222,17 +304,25 @@ def compute_reliance_necessity_estimands(f_11, f_01, f_10, f_00, t_01, t_10, t_0
     rec_ab = t_00 - f_00
     alone_a = t_10 - t_00
     alone_b = t_01 - t_00
-    overlap_t = t_01 + t_10 - t_00 - f_11
-    overlap_f = f_01 + f_10 - f_00 - f_11
+    overlap_t = nec_ab - nec_a - nec_b
+    overlap_f = rel_ab - rel_a - rel_b
     omega = rec_a + rec_b - rec_ab
     denom_gamma = rec_a + rec_b
     gamma = (rec_ab / denom_gamma) if abs(denom_gamma) > 1e-12 else float('nan')
     rec_ab_minus_mean_single = rec_ab - 0.5 * (rec_a + rec_b)
 
+    probe_key = 'a' if rel_a >= rel_b else 'b'
+    rec_probe = rec_a if probe_key == 'a' else rec_b
     eta_hat = rec_ab
+    eta_pool = 0.5 * (rec_ab + rec_probe)
     nec_hat_a = rel_a - eta_hat
     nec_hat_b = rel_b - eta_hat
-    overlap_hat = overlap_f + eta_hat
+    nec_pool_a = rel_a - eta_pool
+    nec_pool_b = rel_b - eta_pool
+
+    overlap_hat_all = overlap_f + eta_hat
+    overlap_hat_probe = overlap_f + rec_probe
+    overlap_hat_pool = overlap_f + eta_pool
 
     return {
         'Rel_a': rel_a, 'Rel_b': rel_b, 'Rel_ab': rel_ab,
@@ -243,18 +333,34 @@ def compute_reliance_necessity_estimands(f_11, f_01, f_10, f_00, t_01, t_10, t_0
         'Omega': omega,
         'gamma': gamma,
         'rec_ab_minus_mean_single': rec_ab_minus_mean_single,
+        'probe_key': probe_key,
+        'rec_probe': rec_probe,
+        'probe_gap': abs(rec_probe - rec_ab),
         'eta_hat': eta_hat,
+        'eta_pool': eta_pool,
         'Nec_hat_a': nec_hat_a, 'Nec_hat_b': nec_hat_b,
-        'O_hat': overlap_hat,
+        'Nec_pool_a': nec_pool_a, 'Nec_pool_b': nec_pool_b,
+        'O_hat': overlap_hat_all,
+        'O_hat_all': overlap_hat_all,
+        'O_hat_probe': overlap_hat_probe,
+        'O_hat_pool': overlap_hat_pool,
         'calib_err_a': nec_hat_a - nec_a,
         'calib_err_b': nec_hat_b - nec_b,
-        'calib_err_O': overlap_hat - overlap_t,
+        'calib_err_O': overlap_hat_all - overlap_t,
+        'calib_err_O_all': overlap_hat_all - overlap_t,
+        'calib_err_O_probe': overlap_hat_probe - overlap_t,
+        'calib_err_O_pool': overlap_hat_pool - overlap_t,
     }
 
 
-def calibrate_four_accounts(f_11, f_01, f_10, f_00, t_01, t_10, t_00, threshold=0.15):
+def calibrate_four_accounts(
+    f_11, f_01, f_10, f_00, t_01, t_10, t_00, threshold=0.15, fixed_offset=0.20
+):
+    """Compare all accounts and corrections in Table 2, Table 7a, and equal-budget redundancy comparison."""
     est = compute_reliance_necessity_estimands(f_11, f_01, f_10, f_00, t_01, t_10, t_00)
     eta = est['Rec_ab']
+    rec_probe = est['rec_probe']
+    eta_pool = est['eta_pool']
     rel_a, rel_b, rel_ab = est['Rel_a'], est['Rel_b'], est['Rel_ab']
     nec_a, nec_b, nec_ab = est['Nec_a'], est['Nec_b'], est['Nec_ab']
     o_t, o_f = est['O'], est['O_F']
@@ -266,23 +372,33 @@ def calibrate_four_accounts(f_11, f_01, f_10, f_00, t_01, t_10, t_00, threshold=
         'takeover': (rel_a, rel_b, o_f),
         'additive': (rel_a - 0.5 * eta, rel_b - 0.5 * eta, o_f),
         'proportional': (rel_a * ratio, rel_b * ratio, o_f * ratio),
+        'fixed_offset': (rel_a - fixed_offset, rel_b - fixed_offset, o_f + fixed_offset),
+        'probe': (rel_a - rec_probe, rel_b - rec_probe, o_f + rec_probe),
         'shared': (rel_a - eta, rel_b - eta, o_f + eta),
+        'pooled': (rel_a - eta_pool, rel_b - eta_pool, o_f + eta_pool),
     }
     omega_pred = {
         'none': 0.0,
         'takeover': est['Rec_a'] + est['Rec_b'],
         'additive': 0.0,
         'proportional': -rho_hat * o_f,
+        'fixed_offset': float(fixed_offset),
+        'probe': rec_probe,
         'shared': eta,
+        'pooled': eta_pool,
     }
     out = {'estimands': est, 'accounts': {}}
     for acc, (ha, hb, ho) in preds.items():
+        sa = ha - nec_a
+        sb = hb - nec_b
         out['accounts'][acc] = {
             'Nec_hat_a': ha,
             'Nec_hat_b': hb,
             'O_hat': ho,
-            'abs_err_a': abs(ha - nec_a),
-            'abs_err_b': abs(hb - nec_b),
+            'signed_err_a': sa,
+            'signed_err_b': sb,
+            'abs_err_a': abs(sa),
+            'abs_err_b': abs(sb),
             'abs_err_O': abs(ho - o_t),
             'correct_a': bool((ha >= threshold) == (nec_a >= threshold)),
             'correct_b': bool((hb >= threshold) == (nec_b >= threshold)),
@@ -291,13 +407,14 @@ def calibrate_four_accounts(f_11, f_01, f_10, f_00, t_01, t_10, t_00, threshold=
     return out
 
 
-def fit_power_law_exponent(settings_estimands, include_both=True):
+def fit_power_law_exponent(settings_estimands, include_both=False):
+    """Fit Rec(S) = kappa * Rel(S)^chi via within-setting log-log least squares (Appendix D.2)."""
     log_rel_c, log_rec_c = [], []
     for est in settings_estimands:
         pairs = [(est['Rel_a'], est['Rec_a']), (est['Rel_b'], est['Rec_b'])]
         if include_both:
             pairs.append((est['Rel_ab'], est['Rec_ab']))
-        pos = [(r, c) for r, c in pairs if r > 0 and c > 0]
+        pos = [(r, c) for r, c in pairs if r is not None and c is not None and r > 0 and c > 0]
         if len(pos) < 2:
             continue
         lr = np.log([p[0] for p in pos])
@@ -308,53 +425,619 @@ def fit_power_law_exponent(settings_estimands, include_both=True):
     y = np.asarray(log_rec_c, dtype=np.float64)
     denom = float(np.dot(x, x))
     if denom <= 1e-12:
-        return {'alpha': float('nan'), 'n_points': int(x.size)}
-    return {'alpha': float(np.dot(x, y) / denom), 'n_points': int(x.size)}
+        return {'chi': float('nan'), 'alpha': float('nan'), 'n_points': int(x.size)}
+    chi = float(np.dot(x, y) / denom)
+    return {'chi': chi, 'alpha': chi, 'n_points': int(x.size)}
 
 
-def evaluate_recovery_suite(settings, threshold=0.15, sweep_thresholds=None):
+def check_calibration_protocol(
+    rel_singles,
+    rec_all,
+    rec_singles=None,
+    rec_probe=None,
+    keeps_param_count=True,
+    shared_upstream_source=True,
+    probe_threshold=0.08,
+    borderline_band=(0.10, 0.20),
+    n_seeds=5,
+):
+    """Two-part calibration check and failure-inclusive run-budget protocol (Section 4.4, Table 8, Table 9).
+
+    Run-budget accounting (excluding the shared intact model):
+      - K <= 2: retrain all K pathways individually -> K models.
+      - K >= 3, structural check fails: reject before training control/probe -> K models.
+      - K >= 3, structural check passes, probe fails: all-off control + probe were trained;
+        reusing the probe and retraining the remaining K - 1 pathways requires K + 1 models.
+      - K >= 3, both checks pass: all-off control + probe + borderline non-probe pathways -> 2 + n_borderline models.
+    """
+    if not rel_singles:
+        raise ValueError('rel_singles must be non-empty')
+
+    reasons = []
+    if not keeps_param_count:
+        reasons.append('parameters')
+    if not shared_upstream_source:
+        reasons.append('source')
+    structural_pass = len(reasons) == 0
+    structural_status = 'pass' if structural_pass else '+'.join(reasons)
+
+    probe_key = max(rel_singles.keys(), key=lambda k: float(rel_singles[k]))
+    if rec_probe is None:
+        if rec_singles is None or probe_key not in rec_singles:
+            raise ValueError(f'Provide rec_probe or rec_singles containing probe key {probe_key!r}')
+        rec_probe = float(rec_singles[probe_key])
+    else:
+        rec_probe = float(rec_probe)
+    rec_all = float(rec_all)
+
+    probe_gap = abs(rec_probe - rec_all)
+    probe_pass = bool(probe_gap <= float(probe_threshold))
+    accepted = bool(structural_pass and probe_pass)
+
+    eta_control = rec_all
+    eta_pool = 0.5 * (rec_all + rec_probe)
+    cal_control = {k: float(v) - eta_control for k, v in rel_singles.items()}
+    cal_pooled = {k: float(v) - eta_pool for k, v in rel_singles.items()}
+
+    lo, hi = float(borderline_band[0]), float(borderline_band[1])
+    borderline = (
+        [k for k, v in cal_control.items() if k != probe_key and (lo <= v <= hi)]
+        if accepted
+        else []
+    )
+
+    k_count = len(rel_singles)
+    all_retrain_models = k_count
+    all_retrain_runs = k_count * int(n_seeds)
+    if k_count <= 2:
+        protocol_models = k_count
+        retrain_individually = list(rel_singles.keys())
+        control_trained = False
+    elif not structural_pass:
+        # Structural check rejects before training the all-off control or probe.
+        protocol_models = k_count
+        retrain_individually = list(rel_singles.keys())
+        control_trained = False
+    elif not probe_pass:
+        # Structural check passed, so control + probe were trained; probe fails -> fall back to all K pathways
+        # (reusing the probe), so total trained models = 1 (control) + K (single pathways) = K + 1.
+        protocol_models = k_count + 1
+        retrain_individually = list(rel_singles.keys())
+        control_trained = True
+    else:
+        # Accepted: 1 all-off control + 1 probe + borderline non-probe pathways.
+        protocol_models = 2 + len(borderline)
+        retrain_individually = [probe_key] + list(borderline)
+        control_trained = True
+    protocol_runs = protocol_models * int(n_seeds)
+
+    return {
+        'K': k_count,
+        'structural_check': structural_status,
+        'structural_pass': structural_pass,
+        'probe_key': probe_key,
+        'probe_damage': float(rel_singles[probe_key]),
+        'rec_probe': rec_probe,
+        'rec_all': rec_all,
+        'probe_gap': float(probe_gap),
+        'probe_threshold': float(probe_threshold),
+        'probe_pass': probe_pass,
+        'accepted': accepted,
+        'control_trained': control_trained,
+        'eta_control': eta_control,
+        'eta_pool': eta_pool,
+        'calibrated_control': cal_control,
+        'calibrated_pooled': cal_pooled,
+        'borderline_band': [lo, hi],
+        'borderline_pathways': borderline,
+        'n_borderline': len(borderline),
+        'retrain_individually': retrain_individually,
+        'all_retrain_models': all_retrain_models,
+        'protocol_models': protocol_models,
+        'all_retrain_runs': all_retrain_runs,
+        'protocol_runs': protocol_runs,
+    }
+
+
+def summarize_protocol_budget(per_setting_rows, min_k=3):
+    """Aggregate all-retrain vs failure-inclusive protocol run budget over multi-pathway settings (K >= min_k)."""
+    subset = [r for r in per_setting_rows if r['protocol']['K'] >= int(min_k)]
+    all_runs = sum(r['protocol']['all_retrain_runs'] for r in subset)
+    proto_runs = sum(r['protocol']['protocol_runs'] for r in subset)
+    acc_rows = [r for r in subset if r['protocol']['accepted']]
+    probe_fail_rows = [
+        r for r in subset if r['protocol']['structural_pass'] and not r['protocol']['probe_pass']
+    ]
+    struct_fail_rows = [r for r in subset if not r['protocol']['structural_pass']]
+
+    return {
+        'min_k': int(min_k),
+        'n_settings': len(subset),
+        'all_retrain_runs': int(all_runs),
+        'protocol_runs': int(proto_runs),
+        'runs_saved': int(all_runs - proto_runs),
+        'savings_pct': float(100.0 * (all_runs - proto_runs) / all_runs) if all_runs > 0 else 0.0,
+        'accepted': {
+            'n_settings': len(acc_rows),
+            'all_retrain_runs': int(sum(r['protocol']['all_retrain_runs'] for r in acc_rows)),
+            'protocol_runs': int(sum(r['protocol']['protocol_runs'] for r in acc_rows)),
+        },
+        'probe_rejected': {
+            'n_settings': len(probe_fail_rows),
+            'all_retrain_runs': int(sum(r['protocol']['all_retrain_runs'] for r in probe_fail_rows)),
+            'protocol_runs': int(sum(r['protocol']['protocol_runs'] for r in probe_fail_rows)),
+        },
+        'structural_rejected': {
+            'n_settings': len(struct_fail_rows),
+            'all_retrain_runs': int(sum(r['protocol']['all_retrain_runs'] for r in struct_fail_rows)),
+            'protocol_runs': int(sum(r['protocol']['protocol_runs'] for r in struct_fail_rows)),
+        },
+    }
+
+
+def evaluate_check_suite(
+    settings_list,
+    probe_thresholds=(0.06, 0.07, 0.08, 0.10),
+    default_threshold=0.08,
+    borderline_band=(0.10, 0.20),
+    large_other_cutoff=0.09,
+    decision_threshold=0.15,
+):
+    """Evaluate the two-part check, failure-inclusive budget, and non-probe K>=4 subset (Table 9a & Appendix D.3)."""
+    per_setting = []
+    for item in settings_list:
+        rel_s = item['Rel_singles']
+        rec_s = item['Rec_singles']
+        rec_all = float(item['Rec_all'])
+        res = check_calibration_protocol(
+            rel_s,
+            rec_all,
+            rec_singles=rec_s,
+            keeps_param_count=item.get('keeps_param_count', True),
+            shared_upstream_source=item.get('shared_upstream_source', True),
+            probe_threshold=default_threshold,
+            borderline_band=borderline_band,
+            n_seeds=item.get('n_seeds', 5),
+        )
+        probe_key = res['probe_key']
+        errors = {k: abs(float(rec_s[k]) - rec_all) for k in rel_s}
+        other_errors = {k: v for k, v in errors.items() if k != probe_key}
+        other_max = float(max(other_errors.values())) if other_errors else 0.0
+        largest_err = float(max(errors.values()))
+
+        # Threshold-crossing check on non-probe pathways (using true Nec = Rel - Rec vs calibrated Nec_hat = Rel - Rec_all)
+        other_crossings = []
+        for k in other_errors:
+            nec_true = float(rel_s[k]) - float(rec_s[k])
+            nec_hat = float(rel_s[k]) - rec_all
+            if (nec_hat >= decision_threshold) != (nec_true >= decision_threshold):
+                other_crossings.append({
+                    'pathway': k,
+                    'Nec_true': nec_true,
+                    'Nec_hat': nec_hat,
+                    'in_borderline': borderline_band[0] <= nec_hat <= borderline_band[1],
+                })
+
+        per_setting.append({
+            'name': item['name'],
+            'group': item.get('group', 'default'),
+            'K': len(rel_s),
+            'probe_key': probe_key,
+            'probe_gap': res['probe_gap'],
+            'other_pathways_errors': other_errors,
+            'other_pathways_max_error': other_max,
+            'other_pathways_threshold_crossings': other_crossings,
+            'largest_error': largest_err,
+            'errors': errors,
+            'protocol': res,
+        })
+
+    acc_other_all = [
+        err
+        for row in per_setting
+        if row['protocol']['accepted']
+        for err in row['other_pathways_errors'].values()
+    ]
+    acc_kge4_rows = [row for row in per_setting if row['protocol']['accepted'] and row['K'] >= 4]
+    acc_kge4_other = [err for row in acc_kge4_rows for err in row['other_pathways_errors'].values()]
+    acc_kge4_crossings = [
+        {'setting': row['name'], **c}
+        for row in acc_kge4_rows
+        for c in row['other_pathways_threshold_crossings']
+    ]
+    acc_kge4_crossings_after_borderline = [c for c in acc_kge4_crossings if not c['in_borderline']]
+
+    threshold_sweep = {}
+    for th in probe_thresholds:
+        struct_rej = 0
+        probe_rej = 0
+        probe_rej_large_other = 0
+        combined_rej = 0
+        combined_acc = 0
+        acc_max_err = 0.0
+        acc_other_max = 0.0
+        rej_min_err = float('inf')
+        rej_large_other_min = float('inf')
+        for row in per_setting:
+            p = row['protocol']
+            s_pass = p['structural_pass']
+            p_pass = p['probe_gap'] <= float(th)
+            has_large_other = row['other_pathways_max_error'] >= float(large_other_cutoff) - 1e-12
+            if not s_pass:
+                struct_rej += 1
+            if not p_pass:
+                probe_rej += 1
+                if has_large_other:
+                    probe_rej_large_other += 1
+            if s_pass and p_pass:
+                combined_acc += 1
+                acc_max_err = max(acc_max_err, row['largest_error'])
+                acc_other_max = max(acc_other_max, row['other_pathways_max_error'])
+            else:
+                combined_rej += 1
+                rej_min_err = min(rej_min_err, row['largest_error'])
+                if has_large_other:
+                    rej_large_other_min = min(rej_large_other_min, row['other_pathways_max_error'])
+        threshold_sweep[f'{float(th):.2f}'] = {
+            'n_settings': len(per_setting),
+            'structural_rejected': struct_rej,
+            'probe_rejected': probe_rej,
+            'probe_rejected_large_other': probe_rej_large_other,
+            'combined_accepted': combined_acc,
+            'combined_rejected': combined_rej,
+            'accepted_largest_error': acc_max_err if combined_acc > 0 else None,
+            'accepted_other_max_error': acc_other_max if combined_acc > 0 else None,
+            'rejected_smallest_error': rej_min_err if combined_rej > 0 else None,
+            'rejected_large_other_min_error': (
+                rej_large_other_min if rej_large_other_min < float('inf') else None
+            ),
+        }
+
+    return {
+        'n_settings': len(per_setting),
+        'default_threshold': float(default_threshold),
+        'accepted_n_settings': sum(1 for r in per_setting if r['protocol']['accepted']),
+        'rejected_n_settings': sum(1 for r in per_setting if not r['protocol']['accepted']),
+        'accepted_n_other_pathways': len(acc_other_all),
+        'accepted_other_pathways_mae': float(np.mean(acc_other_all)) if acc_other_all else None,
+        'accepted_other_pathways_max': float(np.max(acc_other_all)) if acc_other_all else None,
+        'accepted_k_ge_4_summary': {
+            'n_settings': len(acc_kge4_rows),
+            'n_other_pathways': len(acc_kge4_other),
+            'mae': float(np.mean(acc_kge4_other)) if acc_kge4_other else None,
+            'max_err': float(np.max(acc_kge4_other)) if acc_kge4_other else None,
+            'threshold_crossings_before_borderline': len(acc_kge4_crossings),
+            'threshold_crossings_after_borderline': len(acc_kge4_crossings_after_borderline),
+            'crossing_details': acc_kge4_crossings,
+        },
+        'protocol_budget_k_ge_3': summarize_protocol_budget(per_setting, min_k=3),
+        'per_setting': per_setting,
+        'threshold_sweep': threshold_sweep,
+    }
+
+
+def evaluate_offset_sources(
+    settings_list,
+    fixed_offset=0.20,
+    probe_threshold=0.08,
+    borderline_band=(0.10, 0.20),
+):
+    """Compare offset sources on pathways other than the probe (Table 9b & Section 5.4)."""
+    buckets = {
+        'k_ge_4_accepted': [],
+        'k_eq_2_accepted': [],
+        'k_eq_2_rejected': [],
+        'k_ge_4_rejected': [],
+        'k_eq_2_all': [],
+    }
+    sources = ('none', 'fixed_offset', 'probe', 'control', 'pooled')
+
+    for item in settings_list:
+        rel_s = item['Rel_singles']
+        rec_s = item['Rec_singles']
+        rec_all = float(item['Rec_all'])
+        res = check_calibration_protocol(
+            rel_s,
+            rec_all,
+            rec_singles=rec_s,
+            keeps_param_count=item.get('keeps_param_count', True),
+            shared_upstream_source=item.get('shared_upstream_source', True),
+            probe_threshold=probe_threshold,
+            borderline_band=borderline_band,
+            n_seeds=item.get('n_seeds', 5),
+        )
+        probe_key = res['probe_key']
+        rec_probe = res['rec_probe']
+        eta_pool = res['eta_pool']
+        k_count = len(rel_s)
+        accepted = res['accepted']
+
+        target_keys = []
+        if k_count >= 4:
+            target_keys.append('k_ge_4_accepted' if accepted else 'k_ge_4_rejected')
+        elif k_count == 2:
+            target_keys.append('k_eq_2_accepted' if accepted else 'k_eq_2_rejected')
+            target_keys.append('k_eq_2_all')
+
+        for k in rel_s:
+            if k == probe_key:
+                continue
+            rec_k = float(rec_s[k])
+            errs = {
+                'none': abs(rec_k),
+                'fixed_offset': abs(rec_k - float(fixed_offset)),
+                'probe': abs(rec_k - rec_probe),
+                'control': abs(rec_k - rec_all),
+                'pooled': abs(rec_k - eta_pool),
+            }
+            for bk in target_keys:
+                buckets[bk].append(errs)
+
+    summary = {}
+    for bk, rows in buckets.items():
+        if not rows:
+            continue
+        summary[bk] = {
+            'n_other_pathways': len(rows),
+            'offsets': {
+                src: {
+                    'mae': float(np.mean([r[src] for r in rows])),
+                    'max_err': float(np.max([r[src] for r in rows])),
+                }
+                for src in sources
+            },
+        }
+    return {'fixed_offset': float(fixed_offset), 'buckets': summary}
+
+
+def evaluate_validation_frozen_protocol(
+    val_rel_singles,
+    val_rec_all,
+    val_rec_singles,
+    test_rel_singles,
+    test_nec_singles,
+    test_rec_all,
+    keeps_param_count=True,
+    shared_upstream_source=True,
+    probe_threshold=0.08,
+    borderline_band=(0.10, 0.20),
+    decision_threshold=0.15,
+    n_seeds=5,
+):
+    """Select probe, accept/reject decision, and borderline pathways on validation split; evaluate frozen protocol on test split."""
+    val_proto = check_calibration_protocol(
+        val_rel_singles,
+        val_rec_all,
+        rec_singles=val_rec_singles,
+        keeps_param_count=keeps_param_count,
+        shared_upstream_source=shared_upstream_source,
+        probe_threshold=probe_threshold,
+        borderline_band=borderline_band,
+        n_seeds=n_seeds,
+    )
+    probe_key = val_proto['probe_key']
+    accepted = val_proto['accepted']
+    retrained_set = set(val_proto['retrain_individually'])
+
+    test_rows = {}
+    non_retrained_errs = []
+    final_wrong = 0
+    for k in test_rel_singles:
+        rel_k = float(test_rel_singles[k])
+        nec_k = float(test_nec_singles[k])
+        if k in retrained_set:
+            est_k = nec_k
+            source = 'retrained'
+        else:
+            est_k = rel_k - float(test_rec_all)
+            source = 'calibrated_control'
+            non_retrained_errs.append(abs(est_k - nec_k))
+        wrong = (est_k >= decision_threshold) != (nec_k >= decision_threshold)
+        final_wrong += int(wrong)
+        test_rows[k] = {
+            'source': source,
+            'test_Rel': rel_k,
+            'test_Nec': nec_k,
+            'final_estimate': float(est_k),
+            'abs_err': float(abs(est_k - nec_k)),
+            'wrong_decision': bool(wrong),
+        }
+
+    return {
+        'validation_protocol': val_proto,
+        'accepted_on_validation': accepted,
+        'selected_probe_on_validation': probe_key,
+        'test_pathways': test_rows,
+        'test_calibrated_only_mae': float(np.mean(non_retrained_errs)) if non_retrained_errs else 0.0,
+        'test_calibrated_only_max': float(np.max(non_retrained_errs)) if non_retrained_errs else 0.0,
+        'test_final_wrong_decisions': int(final_wrong),
+        'test_final_wrong_rate': float(final_wrong / max(len(test_rows), 1)),
+    }
+
+
+def evaluate_ranking_pairs(kpath_settings):
+    """Count pathway pairs ordered identically by ablation and retraining (Section 5.4 & Appendix A.3)."""
+    total_pairs = 0
+    matched_pairs = 0
+    reversals = []
+    for name, cfg in kpath_settings.items():
+        j = float(cfg['J'])
+        f_s = cfg['F_singles']
+        t_s = cfg['T_singles']
+        keys = list(f_s.keys())
+        for idx_i in range(len(keys)):
+            for idx_j in range(idx_i + 1, len(keys)):
+                ka, kb = keys[idx_i], keys[idx_j]
+                rel_a, rel_b = j - float(f_s[ka]), j - float(f_s[kb])
+                nec_a, nec_b = j - float(t_s[ka]), j - float(t_s[kb])
+                total_pairs += 1
+                diff_rel = rel_a - rel_b
+                diff_nec = nec_a - nec_b
+                if (diff_rel * diff_nec > 0) or (abs(diff_rel) <= 1e-12 and abs(diff_nec) <= 1e-12):
+                    matched_pairs += 1
+                else:
+                    reversals.append({
+                        'setting': name,
+                        'pair': [ka, kb],
+                        'Rel': [rel_a, rel_b],
+                        'Nec': [nec_a, nec_b],
+                        'damage_gap': abs(diff_rel),
+                        'cost_gap': abs(diff_nec),
+                    })
+    return {
+        'matched_pairs': matched_pairs,
+        'total_pairs': total_pairs,
+        'reversals': reversals,
+    }
+
+
+def _recovery_only_entry(cfg, fixed_offset):
+    rec_a = float(cfg['Rec_a'])
+    rec_b = float(cfg['Rec_b'])
+    rec_ab = float(cfg['Rec_ab'])
+    return {
+        'group': cfg.get('group', 'other_five'),
+        'corpus': cfg.get('corpus', 'unknown'),
+        'recovery_only': True,
+        'estimands': {
+            'Rel_a': None, 'Rel_b': None, 'Rel_ab': None,
+            'Nec_a': None, 'Nec_b': None, 'Nec_ab': None,
+            'Rec_a': rec_a, 'Rec_b': rec_b, 'Rec_ab': rec_ab,
+            'O': None, 'O_F': None, 'Omega': rec_a + rec_b - rec_ab,
+            'gamma': rec_ab / (rec_a + rec_b) if abs(rec_a + rec_b) > 1e-12 else float('nan'),
+        },
+        'accounts': {
+            'none': {'abs_err_a': abs(rec_a), 'abs_err_b': abs(rec_b), 'signed_err_a': rec_a, 'signed_err_b': rec_b},
+            'fixed_offset': {
+                'abs_err_a': abs(rec_a - fixed_offset),
+                'abs_err_b': abs(rec_b - fixed_offset),
+                'signed_err_a': rec_a - fixed_offset,
+                'signed_err_b': rec_b - fixed_offset,
+            },
+            'shared': {
+                'abs_err_a': abs(rec_a - rec_ab),
+                'abs_err_b': abs(rec_b - rec_ab),
+                'signed_err_a': rec_a - rec_ab,
+                'signed_err_b': rec_b - rec_ab,
+            },
+        },
+    }
+
+
+def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_thresholds=None, kpath_settings=None):
+    """Evaluate all two-pathway recovery accounts, fixed-offset transfer, redundancy comparison, and full Table 2/7a summaries."""
     if sweep_thresholds is None:
         sweep_thresholds = [round(0.12 + 0.01 * i, 2) for i in range(9)]
 
+    first_two_raw = [
+        name for name, cfg in settings.items()
+        if cfg.get('group', 'other_five') in ('first_two', 'law_found')
+    ]
+    if fixed_offset is None:
+        if first_two_raw:
+            vals = []
+            for n in first_two_raw:
+                c = settings[n]
+                vals.append(float(c['Rec_ab']) if 'Rec_ab' in c else float(c['T_00'] - c['F_00']))
+            fixed_offset = float(np.mean(vals))
+        else:
+            fixed_offset = 0.20
+
     per_setting = {}
     for name, cfg in settings.items():
-        per_setting[name] = {
-            'group': cfg.get('group', 'other_five'),
-            'corpus': cfg.get('corpus', name),
-            **calibrate_four_accounts(
-                cfg['F_11'], cfg['F_01'], cfg['F_10'], cfg['F_00'],
-                cfg['T_01'], cfg['T_10'], cfg['T_00'],
-                threshold=threshold,
-            ),
-        }
+        if 'F_11' not in cfg and 'Rec_a' in cfg:
+            per_setting[name] = _recovery_only_entry(cfg, fixed_offset)
+        else:
+            per_setting[name] = {
+                'group': cfg.get('group', 'other_five'),
+                'corpus': cfg.get('corpus', name),
+                'recovery_only': False,
+                **calibrate_four_accounts(
+                    cfg['F_11'], cfg['F_01'], cfg['F_10'], cfg['F_00'],
+                    cfg['T_01'], cfg['T_10'], cfg['T_00'],
+                    threshold=threshold,
+                    fixed_offset=fixed_offset,
+                ),
+            }
+
+    all_accounts = ('none', 'takeover', 'additive', 'proportional', 'fixed_offset', 'probe', 'shared', 'pooled')
 
     def _summarize(names):
         if not names:
             return {}
         summary = {}
-        for acc in ('none', 'takeover', 'additive', 'proportional', 'shared'):
-            errs, correct, total = [], 0, 0
+        for acc in all_accounts:
+            if not all(acc in per_setting[n]['accounts'] for n in names):
+                continue
+            abs_errs, signed_errs, n_pos, correct, total = [], [], 0, 0, 0
+            has_decisions = all('correct_a' in per_setting[n]['accounts'][acc] for n in names)
             for n in names:
                 ad = per_setting[n]['accounts'][acc]
-                errs.extend([ad['abs_err_a'], ad['abs_err_b']])
-                correct += int(ad['correct_a']) + int(ad['correct_b'])
+                abs_errs.extend([ad['abs_err_a'], ad['abs_err_b']])
+                signed_errs.extend([ad['signed_err_a'], ad['signed_err_b']])
+                n_pos += int(ad['signed_err_a'] > 1e-12) + int(ad['signed_err_b'] > 1e-12)
+                if has_decisions:
+                    correct += int(ad['correct_a']) + int(ad['correct_b'])
                 total += 2
-            summary[acc] = {
-                'mae': float(np.mean(errs)),
-                'max_err': float(np.max(errs)),
-                'correct': correct,
+            entry = {
+                'n_costs': total,
+                'mae': float(np.mean(abs_errs)),
+                'max_err': float(np.max(abs_errs)),
+                'signed_mean': float(np.mean(signed_errs)),
+                'n_positive': n_pos,
                 'total': total,
             }
+            if has_decisions:
+                entry['correct'] = correct
+            summary[acc] = entry
         return summary
+
+    def _summarize_redundancy(names):
+        full_names = [n for n in names if not per_setting[n].get('recovery_only', False)]
+        if not full_names:
+            return None
+        out_r = {'n_settings': len(full_names), 'per_setting': {}}
+        errs = {'plain': [], 'control': [], 'probe': [], 'pooled': []}
+        for n in full_names:
+            est = per_setting[n]['estimands']
+            e_plain = abs(est['O_F'] - est['O'])
+            e_ctrl = abs(est['O_hat_all'] - est['O'])
+            e_probe = abs(est['O_hat_probe'] - est['O'])
+            e_pool = abs(est['O_hat_pool'] - est['O'])
+            errs['plain'].append(e_plain)
+            errs['control'].append(e_ctrl)
+            errs['probe'].append(e_probe)
+            errs['pooled'].append(e_pool)
+            out_r['per_setting'][n] = {
+                'O_F': float(est['O_F']),
+                'O': float(est['O']),
+                'O_hat_all': float(est['O_hat_all']),
+                'O_hat_probe': float(est['O_hat_probe']),
+                'O_hat_pool': float(est['O_hat_pool']),
+                'abs_err_plain': float(e_plain),
+                'abs_err_control': float(e_ctrl),
+                'abs_err_probe': float(e_probe),
+                'abs_err_pooled': float(e_pool),
+            }
+        for k, vals in errs.items():
+            out_r[f'mae_{k}'] = float(np.mean(vals))
+            out_r[f'max_err_{k}'] = float(np.max(vals))
+        return out_r
 
     first_two = [n for n, v in per_setting.items() if v['group'] in ('first_two', 'law_found')]
     other_five = [n for n, v in per_setting.items() if v['group'] in ('other_five', 'law_checked')]
     bias_names = first_two + other_five
-    whole_names = [n for n, v in per_setting.items() if v['group'] == 'whole']
+    frozen_names = [n for n, v in per_setting.items() if v['group'] == 'frozen_attn']
+    separate_names = [n for n, v in per_setting.items() if v['group'] == 'separate_attn']
+    whole_dyn_names = [n for n, v in per_setting.items() if v['group'] in ('whole', 'whole_dynamic')]
+    whole_add_names = [n for n, v in per_setting.items() if v['group'] == 'whole_additive']
+    new_names = [n for n, v in per_setting.items() if v['group'] in ('new', 'new_corpora')]
 
     dmg_all, rec_all, dmg_s, rec_s = [], [], [], []
     for n in bias_names:
         est = per_setting[n]['estimands']
+        if est['Rel_a'] is None:
+            continue
         dmg_all.extend([est['Rel_a'], est['Rel_b'], est['Rel_ab']])
         rec_all.extend([est['Rec_a'], est['Rec_b'], est['Rec_ab']])
         dmg_s.extend([est['Rel_a'], est['Rel_b']])
@@ -363,14 +1046,16 @@ def evaluate_recovery_suite(settings, threshold=0.15, sweep_thresholds=None):
     r_single = float(np.corrcoef(dmg_s, rec_s)[0, 1]) if len(dmg_s) >= 2 else float('nan')
 
     bias_ests = [per_setting[n]['estimands'] for n in bias_names]
-    alpha_all = fit_power_law_exponent(bias_ests, include_both=True)
-    alpha_single = fit_power_law_exponent(bias_ests, include_both=False)
+    chi_all = fit_power_law_exponent(bias_ests, include_both=True)
+    chi_single = fit_power_law_exponent(bias_ests, include_both=False)
 
     sweep = {}
     for th in sweep_thresholds:
         hits, tot = 0, 0
         for n in bias_names:
             est = per_setting[n]['estimands']
+            if est['Rel_a'] is None:
+                continue
             ha = est['Rel_a'] - est['Rec_ab']
             hb = est['Rel_b'] - est['Rec_ab']
             hits += int((ha >= th) == (est['Nec_a'] >= th))
@@ -380,8 +1065,14 @@ def evaluate_recovery_suite(settings, threshold=0.15, sweep_thresholds=None):
 
     borrowed_errs, borrowed_hits, borrowed_tot = [], 0, 0
     for target in bias_names:
+        if per_setting[target].get('recovery_only', False):
+            continue
         t_corpus = per_setting[target]['corpus']
-        donors = [per_setting[o]['estimands']['Rec_ab'] for o in bias_names if per_setting[o]['corpus'] != t_corpus]
+        donors = [
+            per_setting[o]['estimands']['Rec_ab']
+            for o in bias_names
+            if per_setting[o]['corpus'] != t_corpus
+        ]
         if not donors:
             continue
         eta_b = float(np.mean(donors))
@@ -392,30 +1083,78 @@ def evaluate_recovery_suite(settings, threshold=0.15, sweep_thresholds=None):
         borrowed_hits += int((hb >= threshold) == (est['Nec_b'] >= threshold))
         borrowed_tot += 2
 
-    borrowed_bias_to_whole = None
-    if bias_names and whole_names:
-        mean_bias_eta = float(np.mean([per_setting[n]['estimands']['Rec_ab'] for n in bias_names]))
-        w_errs = []
-        for n in whole_names:
-            est = per_setting[n]['estimands']
-            w_errs.extend([
-                abs((est['Rel_a'] - mean_bias_eta) - est['Nec_a']),
-                abs((est['Rel_b'] - mean_bias_eta) - est['Nec_b']),
-            ])
-        borrowed_bias_to_whole = {'mean_bias_eta': mean_bias_eta, 'mae_on_whole': float(np.mean(w_errs))}
+    def _table2_row(names):
+        s = _summarize(names)
+        if not s or 'none' not in s:
+            return None
+        return {
+            'n': s['none']['n_costs'],
+            'ablation_mae': s['none']['mae'],
+            'ablation_max': s['none']['max_err'],
+            'fixed_mae': s['fixed_offset']['mae'],
+            'fixed_max': s['fixed_offset']['max_err'],
+            'control_mae': s['shared']['mae'],
+            'control_max': s['shared']['max_err'],
+        }
+
+    four_path_row = None
+    if kpath_settings:
+        # Table 2 "Bias, four pathways" covers MELD-F and S5 K=4 (n=8 single-pathway costs)
+        e_plain, e_fix, e_ctrl = [], [], []
+        for k_name, cfg in kpath_settings.items():
+            if len(cfg['F_singles']) == 4 and ('MELD' in k_name or 'S5' in k_name) and 'unfrozen' not in k_name.lower():
+                res_k = evaluate_kpath_calibration(
+                    cfg['J'], cfg['F_singles'], cfg['T_singles'], cfg['F_all'], cfg['T_all'],
+                    fixed_offset=fixed_offset,
+                )
+                for row in res_k['pathways'].values():
+                    e_plain.append(row['abs_err_plain'])
+                    e_fix.append(row['abs_err_fixed'])
+                    e_ctrl.append(row['abs_err_control'])
+        if e_plain:
+            four_path_row = {
+                'n': len(e_plain),
+                'ablation_mae': float(np.mean(e_plain)),
+                'ablation_max': float(np.max(e_plain)),
+                'fixed_mae': float(np.mean(e_fix)),
+                'fixed_max': float(np.max(e_fix)),
+                'control_mae': float(np.mean(e_ctrl)),
+                'control_max': float(np.max(e_ctrl)),
+            }
+
+    table2 = {
+        'bias_first_two': _table2_row(first_two),
+        'bias_other_five': _table2_row(other_five),
+        'bias_frozen_attn': _table2_row(frozen_names),
+        'bias_separate_attn': _table2_row(separate_names),
+        'bias_four_pathways': four_path_row,
+        'whole_dynamic': _table2_row(whole_dyn_names),
+        'whole_additive': _table2_row(whole_add_names),
+        'new_set_in_advance': _table2_row(new_names),
+    }
 
     return {
+        'fixed_offset': float(fixed_offset),
         'per_setting': per_setting,
         'summaries': {
             'first_two': _summarize(first_two),
             'other_five': _summarize(other_five),
             'all_bias': _summarize(bias_names),
-            'whole': _summarize(whole_names),
+            'frozen_attn': _summarize(frozen_names),
+            'separate_attn': _summarize(separate_names),
+            'whole_dynamic': _summarize(whole_dyn_names),
+            'whole_additive': _summarize(whole_add_names),
+            'new_corpora': _summarize(new_names),
         },
+        'redundancy_comparison': {
+            'all_bias': _summarize_redundancy(bias_names),
+            'whole_dynamic': _summarize_redundancy(whole_dyn_names),
+        },
+        'table2': {k: v for k, v in table2.items() if v is not None},
         'damage_recovery_corr_r_all': r_all,
         'damage_recovery_corr_r_single': r_single,
-        'power_law_all': alpha_all,
-        'power_law_single': alpha_single,
+        'power_law_all': chi_all,
+        'power_law_single': chi_single,
         'shared_threshold_sweep': sweep,
         'borrowed_cross_corpus': {
             'mae': float(np.mean(borrowed_errs)) if borrowed_errs else float('nan'),
@@ -423,12 +1162,421 @@ def evaluate_recovery_suite(settings, threshold=0.15, sweep_thresholds=None):
             'correct': borrowed_hits,
             'total': borrowed_tot,
         },
-        'borrowed_bias_to_whole': borrowed_bias_to_whole,
     }
 
 
+def _is_dialogue_record_settings(settings_dict):
+    for cells in settings_dict.values():
+        arm = cells.get('F_11')
+        if isinstance(arm, list) and arm and isinstance(arm[0], list) and arm[0] and isinstance(arm[0][0], dict):
+            return True
+    return False
+
+
+def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000):
+    arm_keys = ('F_11', 'F_01', 'F_10', 'F_00', 'T_01', 'T_10', 'T_00')
+    rng = np.random.RandomState(seed)
+    n_seeds = len(cells['F_11'])
+    n_dlg = _num_dialogues(cells['F_11'][0])
+    n_classes = _infer_n_classes({k: cells[k] for k in arm_keys})
+
+    arm_tensors = {}
+    point_scores = {}
+    ones = np.ones(n_dlg, dtype=np.float64)
+    for ak in arm_keys:
+        assert len(cells[ak]) == n_seeds and _num_dialogues(cells[ak][0]) == n_dlg
+        tp_l, fp_l, fn_l, sup_l = [], [], [], []
+        seed_wf1s = []
+        for s in range(n_seeds):
+            st = _precompute_dialogue_stats(cells[ak][s], n_classes)
+            tp_l.append(st[0])
+            fp_l.append(st[1])
+            fn_l.append(st[2])
+            sup_l.append(st[3])
+            seed_wf1s.append(_wf1_from_stats(st, ones))
+        arm_tensors[ak] = (
+            np.stack(tp_l, axis=0),
+            np.stack(fp_l, axis=0),
+            np.stack(fn_l, axis=0),
+            np.stack(sup_l, axis=0),
+        )
+        point_scores[ak] = float(np.mean(seed_wf1s))
+
+    arm_boot = {ak: np.empty(n_draws, dtype=np.float64) for ak in arm_keys}
+    done = 0
+    while done < n_draws:
+        bs = min(chunk_size, n_draws - done)
+        if crossed:
+            seed_idx = rng.randint(0, n_seeds, size=(bs, n_seeds))
+        else:
+            seed_idx = np.broadcast_to(np.arange(n_seeds)[None, :], (bs, n_seeds))
+        dlg_draws = rng.randint(0, n_dlg, size=(bs, n_dlg))
+        dlg_w = np.zeros((bs, n_dlg), dtype=np.float64)
+        row_ids = np.repeat(np.arange(bs), n_dlg)
+        np.add.at(dlg_w, (row_ids, dlg_draws.ravel()), 1.0)
+
+        rows_bs = np.arange(bs)[:, None]
+        for ak in arm_keys:
+            tp_t, fp_t, fn_t, sup_t = arm_tensors[ak]
+            tp_s = np.einsum('bd,sdc->bsc', dlg_w, tp_t)
+            fp_s = np.einsum('bd,sdc->bsc', dlg_w, fp_t)
+            fn_s = np.einsum('bd,sdc->bsc', dlg_w, fn_t)
+            sup_s = np.einsum('bd,sdc->bsc', dlg_w, sup_t)
+            denom = 2.0 * tp_s + fp_s + fn_s
+            f1 = np.where(denom > 0.0, 2.0 * tp_s / np.maximum(denom, 1e-12), 0.0)
+            wf1_bs = 100.0 * np.sum(sup_s * f1, axis=-1) / np.maximum(np.sum(sup_s, axis=-1), 1e-12)
+            arm_boot[ak][done:done + bs] = wf1_bs[rows_bs, seed_idx].mean(axis=1)
+        done += bs
+    return point_scores, arm_boot
+
+
+def compare_redundancy_estimators_bootstrap(dialogue_settings, n_draws=10000, alpha=0.05, seed=42):
+    """Compare O_hat_all = O_F + Rec(ab) vs O_hat_probe = O_F + Rec(k*) vs O_hat_pool with paired & crossed CIs."""
+    def _run_scheme(crossed):
+        per_setting = {}
+        err_all_draws = []
+        err_probe_draws = []
+        err_pool_draws = []
+        err_plain_draws = []
+        pt_plain, pt_all, pt_probe, pt_pool = [], [], [], []
+        for idx, (name, cells) in enumerate(dialogue_settings.items()):
+            pt, boot = _bootstrap_arm_scores(cells, n_draws=n_draws, seed=seed + idx, crossed=crossed)
+            est_pt = compute_reliance_necessity_estimands(
+                pt['F_11'], pt['F_01'], pt['F_10'], pt['F_00'], pt['T_01'], pt['T_10'], pt['T_00'],
+            )
+            e_pl_pt = abs(est_pt['O_F'] - est_pt['O'])
+            e_al_pt = abs(est_pt['O_hat_all'] - est_pt['O'])
+            e_pr_pt = abs(est_pt['O_hat_probe'] - est_pt['O'])
+            e_po_pt = abs(est_pt['O_hat_pool'] - est_pt['O'])
+            pt_plain.append(e_pl_pt)
+            pt_all.append(e_al_pt)
+            pt_probe.append(e_pr_pt)
+            pt_pool.append(e_po_pt)
+
+            rel_a = boot['F_11'] - boot['F_01']
+            rel_b = boot['F_11'] - boot['F_10']
+            rel_ab = boot['F_11'] - boot['F_00']
+            nec_a = boot['F_11'] - boot['T_01']
+            nec_b = boot['F_11'] - boot['T_10']
+            nec_ab = boot['F_11'] - boot['T_00']
+            rec_a = boot['T_01'] - boot['F_01']
+            rec_b = boot['T_10'] - boot['F_10']
+            rec_ab = boot['T_00'] - boot['F_00']
+            rec_probe = np.where(rel_a >= rel_b, rec_a, rec_b)
+            eta_pool = 0.5 * (rec_ab + rec_probe)
+
+            o_true = nec_ab - nec_a - nec_b
+            o_f = rel_ab - rel_a - rel_b
+            e_pl = np.abs(o_f - o_true)
+            e_al = np.abs((o_f + rec_ab) - o_true)
+            e_pr = np.abs((o_f + rec_probe) - o_true)
+            e_po = np.abs((o_f + eta_pool) - o_true)
+            diff_al_minus_pr = e_al - e_pr
+
+            lo_d, hi_d = np.percentile(diff_al_minus_pr, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
+            per_setting[name] = {
+                'O_F': float(est_pt['O_F']),
+                'O': float(est_pt['O']),
+                'O_hat_all': float(est_pt['O_hat_all']),
+                'O_hat_probe': float(est_pt['O_hat_probe']),
+                'O_hat_pool': float(est_pt['O_hat_pool']),
+                'abs_err_plain': float(e_pl_pt),
+                'abs_err_all': float(e_al_pt),
+                'abs_err_probe': float(e_pr_pt),
+                'abs_err_pool': float(e_po_pt),
+                'err_all_minus_probe': {
+                    'mean': float(e_al_pt - e_pr_pt),
+                    'ci_low': float(lo_d),
+                    'ci_high': float(hi_d),
+                },
+            }
+            err_plain_draws.append(e_pl)
+            err_all_draws.append(e_al)
+            err_probe_draws.append(e_pr)
+            err_pool_draws.append(e_po)
+
+        def _ci(arr, pt_val):
+            lo, hi = np.percentile(arr, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
+            return {'mean': float(pt_val), 'ci_low': float(lo), 'ci_high': float(hi)}
+
+        mean_pl = np.mean(err_plain_draws, axis=0)
+        mean_al = np.mean(err_all_draws, axis=0)
+        mean_pr = np.mean(err_probe_draws, axis=0)
+        mean_po = np.mean(err_pool_draws, axis=0)
+        return {
+            'per_setting': per_setting,
+            'mae_plain': _ci(mean_pl, float(np.mean(pt_plain))),
+            'mae_all': _ci(mean_al, float(np.mean(pt_all))),
+            'mae_probe': _ci(mean_pr, float(np.mean(pt_probe))),
+            'mae_pool': _ci(mean_po, float(np.mean(pt_pool))),
+            'mae_all_minus_probe': _ci(mean_al - mean_pr, float(np.mean(pt_all) - np.mean(pt_probe))),
+        }
+
+    return {
+        'n_draws': int(n_draws),
+        'alpha': float(alpha),
+        'paired': _run_scheme(crossed=False),
+        'crossed': _run_scheme(crossed=True),
+    }
+
+
+def _accumulate_reliability_metrics(
+    name,
+    est_pt,
+    nec_a_true,
+    nec_b_true,
+    nec_a_draw,
+    nec_b_draw,
+    hats,
+    threshold,
+    n_draws,
+    state,
+):
+    keep_a_true = nec_a_true >= threshold
+    keep_b_true = nec_b_true >= threshold
+    keep_a_draw = nec_a_draw >= threshold
+    keep_b_draw = nec_b_draw >= threshold
+
+    key_map = {
+        'none': 'none',
+        'additive': 'additive',
+        'proportional': 'proportional',
+        'fixed_offset': 'fixed_offset',
+        'control': 'shared',
+        'control_and_probe': 'pooled',
+    }
+    for m, (ha, hb) in hats.items():
+        ad = est_pt['accounts'][key_map[m]]
+        state['abs'][m].extend([ad['abs_err_a'], ad['abs_err_b']])
+        state['signed'][m].extend([ad['signed_err_a'], ad['signed_err_b']])
+
+        # 1. Fixed full-sample reference (comparing resampled estimates against fixed full-sample Nec)
+        ea_fix = np.abs(ha - nec_a_true)
+        eb_fix = np.abs(hb - nec_b_true)
+        state['pr_fix'][m][name] = float(np.mean(np.maximum(ea_fix, eb_fix) > threshold))
+        wa_fix = (ha >= threshold) != keep_a_true
+        wb_fix = (hb >= threshold) != keep_b_true
+        state['wrong_fix'][m].append(float(0.5 * (np.mean(wa_fix) + np.mean(wb_fix))))
+        for h_arr, k_true in ((ha, keep_a_true), (hb, keep_b_true)):
+            if k_true:
+                state['fd_fix_n'][m] += int(np.sum(h_arr < threshold))
+                state['fd_fix_d'][m] += n_draws
+            else:
+                state['fk_fix_n'][m] += int(np.sum(h_arr >= threshold))
+                state['fk_fix_d'][m] += n_draws
+
+        # 2. Paired per-draw reference (comparing resampled estimates against same-draw retrained Nec)
+        ea_pair = np.abs(ha - nec_a_draw)
+        eb_pair = np.abs(hb - nec_b_draw)
+        state['pr_pair'][m][name] = float(np.mean(np.maximum(ea_pair, eb_pair) > threshold))
+        wa_pair = (ha >= threshold) != keep_a_draw
+        wb_pair = (hb >= threshold) != keep_b_draw
+        state['wrong_pair'][m].append(float(0.5 * (np.mean(wa_pair) + np.mean(wb_pair))))
+        for h_arr, k_draw in ((ha, keep_a_draw), (hb, keep_b_draw)):
+            n_keep = int(np.sum(k_draw))
+            n_drop = int(n_draws - n_keep)
+            state['fd_pair_n'][m] += int(np.sum(k_draw & (h_arr < threshold)))
+            state['fd_pair_d'][m] += n_keep
+            state['fk_pair_n'][m] += int(np.sum((~k_draw) & (h_arr >= threshold)))
+            state['fk_pair_d'][m] += n_drop
+
+
+def _init_reliability_state(methods):
+    return {
+        'abs': {m: [] for m in methods},
+        'signed': {m: [] for m in methods},
+        'pr_fix': {m: {} for m in methods},
+        'wrong_fix': {m: [] for m in methods},
+        'fk_fix_n': {m: 0 for m in methods},
+        'fk_fix_d': {m: 0 for m in methods},
+        'fd_fix_n': {m: 0 for m in methods},
+        'fd_fix_d': {m: 0 for m in methods},
+        'pr_pair': {m: {} for m in methods},
+        'wrong_pair': {m: [] for m in methods},
+        'fk_pair_n': {m: 0 for m in methods},
+        'fk_pair_d': {m: 0 for m in methods},
+        'fd_pair_n': {m: 0 for m in methods},
+        'fd_pair_d': {m: 0 for m in methods},
+    }
+
+
+def _finalize_reliability_state(methods, state, scheme, n_draws, threshold, fixed_offset):
+    out = {}
+    for m in methods:
+        signed = state['signed'][m]
+        out[m] = {
+            'mean_abs_error': float(np.mean(state['abs'][m])) if state['abs'][m] else 0.0,
+            'signed_mean_error': float(np.mean(signed)) if signed else 0.0,
+            'n_positive': int(sum(1 for v in signed if v > 1e-12)),
+            'n_costs': len(signed),
+            # Fixed full-sample reference
+            'pr_largest_error_gt_tau': state['pr_fix'][m],
+            'wrong_decision_rate': float(np.mean(state['wrong_fix'][m])) if state['wrong_fix'][m] else 0.0,
+            'false_keep_rate': (
+                float(state['fk_fix_n'][m] / state['fk_fix_d'][m]) if state['fk_fix_d'][m] > 0 else 0.0
+            ),
+            'false_drop_rate': (
+                float(state['fd_fix_n'][m] / state['fd_fix_d'][m]) if state['fd_fix_d'][m] > 0 else 0.0
+            ),
+            # Paired same-draw retrained reference
+            'paired_pr_largest_error_gt_tau': state['pr_pair'][m],
+            'paired_wrong_decision_rate': float(np.mean(state['wrong_pair'][m])) if state['wrong_pair'][m] else 0.0,
+            'paired_false_keep_rate': (
+                float(state['fk_pair_n'][m] / state['fk_pair_d'][m]) if state['fk_pair_d'][m] > 0 else 0.0
+            ),
+            'paired_false_drop_rate': (
+                float(state['fd_pair_n'][m] / state['fd_pair_d'][m]) if state['fd_pair_d'][m] > 0 else 0.0
+            ),
+        }
+    return {
+        'bootstrap_scheme': scheme,
+        'n_draws': int(n_draws),
+        'threshold': float(threshold),
+        'fixed_offset': float(fixed_offset),
+        'methods': out,
+    }
+
+
+def evaluate_calibration_reliability_crossed(
+    dialogue_settings,
+    threshold=0.15,
+    fixed_offset=0.20,
+    n_draws=10000,
+    seed=42,
+    chunk_size=1000,
+):
+    """Reliability and keep/drop decision error via 10,000 crossed bootstrap draws resampling both test dialogues and seeds independently (Table 7a & Appendix D.2).
+
+    Reports both fixed full-sample reference rates and paired per-draw retrained reference rates.
+    """
+    methods = ('none', 'additive', 'proportional', 'fixed_offset', 'control', 'control_and_probe')
+    state = _init_reliability_state(methods)
+
+    for idx, (name, cells) in enumerate(dialogue_settings.items()):
+        pt, boot = _bootstrap_arm_scores(
+            cells, n_draws=n_draws, seed=seed + idx, crossed=True, chunk_size=chunk_size
+        )
+        nec_a_true = pt['F_11'] - pt['T_01']
+        nec_b_true = pt['F_11'] - pt['T_10']
+        est_pt = calibrate_four_accounts(
+            pt['F_11'], pt['F_01'], pt['F_10'], pt['F_00'], pt['T_01'], pt['T_10'], pt['T_00'],
+            threshold=threshold, fixed_offset=fixed_offset,
+        )
+
+        rel_a = boot['F_11'] - boot['F_01']
+        rel_b = boot['F_11'] - boot['F_10']
+        rel_ab = boot['F_11'] - boot['F_00']
+        nec_a_draw = boot['F_11'] - boot['T_01']
+        nec_b_draw = boot['F_11'] - boot['T_10']
+        nec_ab = boot['F_11'] - boot['T_00']
+        rec_a = boot['T_01'] - boot['F_01']
+        rec_b = boot['T_10'] - boot['F_10']
+        rec_ab = boot['T_00'] - boot['F_00']
+        rec_probe = np.where(rel_a >= rel_b, rec_a, rec_b)
+        eta_pool = 0.5 * (rec_ab + rec_probe)
+        ratio = np.where(np.abs(rel_ab) > 1e-12, nec_ab / np.where(np.abs(rel_ab) > 1e-12, rel_ab, 1.0), 1.0)
+
+        hats = {
+            'none': (rel_a, rel_b),
+            'additive': (rel_a - 0.5 * rec_ab, rel_b - 0.5 * rec_ab),
+            'proportional': (rel_a * ratio, rel_b * ratio),
+            'fixed_offset': (rel_a - fixed_offset, rel_b - fixed_offset),
+            'control': (rel_a - rec_ab, rel_b - rec_ab),
+            'control_and_probe': (rel_a - eta_pool, rel_b - eta_pool),
+        }
+        _accumulate_reliability_metrics(
+            name, est_pt, nec_a_true, nec_b_true, nec_a_draw, nec_b_draw, hats, threshold, n_draws, state
+        )
+
+    return _finalize_reliability_state(
+        methods, state, 'crossed_dialogues_and_seeds', n_draws, threshold, fixed_offset
+    )
+
+
+def evaluate_calibration_reliability(
+    per_seed_settings,
+    threshold=0.15,
+    fixed_offset=0.20,
+    n_draws=10000,
+    seed=42,
+):
+    """Reliability and keep/drop decision error (Table 7a).
+
+    Uses 10,000 crossed bootstrap draws resampling both test dialogues and seeds independently when
+    per-dialogue records or confusion matrices are provided, or falls back to seed-only resampling
+    for scalar per-seed score arrays. Reports both fixed-reference and paired-per-draw decision rates.
+    """
+    if _is_dialogue_record_settings(per_seed_settings):
+        return evaluate_calibration_reliability_crossed(
+            per_seed_settings,
+            threshold=threshold,
+            fixed_offset=fixed_offset,
+            n_draws=n_draws,
+            seed=seed,
+        )
+
+    rng = np.random.RandomState(seed)
+    methods = ('none', 'additive', 'proportional', 'fixed_offset', 'control', 'control_and_probe')
+    state = _init_reliability_state(methods)
+
+    for name, cells in per_seed_settings.items():
+        f_11 = np.asarray(cells['F_11'], dtype=np.float64)
+        f_01 = np.asarray(cells['F_01'], dtype=np.float64)
+        f_10 = np.asarray(cells['F_10'], dtype=np.float64)
+        f_00 = np.asarray(cells['F_00'], dtype=np.float64)
+        t_01 = np.asarray(cells['T_01'], dtype=np.float64)
+        t_10 = np.asarray(cells['T_10'], dtype=np.float64)
+        t_00 = np.asarray(cells['T_00'], dtype=np.float64)
+
+        n_seeds = len(f_11)
+        nec_a_true = float(np.mean(f_11 - t_01))
+        nec_b_true = float(np.mean(f_11 - t_10))
+        est_pt = calibrate_four_accounts(
+            float(np.mean(f_11)), float(np.mean(f_01)), float(np.mean(f_10)), float(np.mean(f_00)),
+            float(np.mean(t_01)), float(np.mean(t_10)), float(np.mean(t_00)),
+            threshold=threshold, fixed_offset=fixed_offset,
+        )
+
+        idx = rng.randint(0, n_seeds, size=(n_draws, n_seeds))
+        m_f11 = f_11[idx].mean(axis=1)
+        m_f01 = f_01[idx].mean(axis=1)
+        m_f10 = f_10[idx].mean(axis=1)
+        m_f00 = f_00[idx].mean(axis=1)
+        m_t01 = t_01[idx].mean(axis=1)
+        m_t10 = t_10[idx].mean(axis=1)
+        m_t00 = t_00[idx].mean(axis=1)
+
+        rel_a = m_f11 - m_f01
+        rel_b = m_f11 - m_f10
+        rel_ab = m_f11 - m_f00
+        nec_a_draw = m_f11 - m_t01
+        nec_b_draw = m_f11 - m_t10
+        nec_ab = m_f11 - m_t00
+        rec_a = m_t01 - m_f01
+        rec_b = m_t10 - m_f10
+        rec_ab = m_t00 - m_f00
+        rec_probe = np.where(rel_a >= rel_b, rec_a, rec_b)
+        eta_pool = 0.5 * (rec_ab + rec_probe)
+        ratio = np.where(np.abs(rel_ab) > 1e-12, nec_ab / np.where(np.abs(rel_ab) > 1e-12, rel_ab, 1.0), 1.0)
+
+        hats = {
+            'none': (rel_a, rel_b),
+            'additive': (rel_a - 0.5 * rec_ab, rel_b - 0.5 * rec_ab),
+            'proportional': (rel_a * ratio, rel_b * ratio),
+            'fixed_offset': (rel_a - fixed_offset, rel_b - fixed_offset),
+            'control': (rel_a - rec_ab, rel_b - rec_ab),
+            'control_and_probe': (rel_a - eta_pool, rel_b - eta_pool),
+        }
+        _accumulate_reliability_metrics(
+            name, est_pt, nec_a_true, nec_b_true, nec_a_draw, nec_b_draw, hats, threshold, n_draws, state
+        )
+
+    return _finalize_reliability_state(methods, state, 'seeds_only', n_draws, threshold, fixed_offset)
+
+
 def evaluate_single_seed_calibration(per_seed_settings):
-    multi_errs, single_errs = [], []
+    """Compare 5-seed control vs single-seed control calibration error (Appendix D.2)."""
+    multi_errs, single_errs, control_sds = [], [], []
     for _, cells in per_seed_settings.items():
         f_11 = np.asarray(cells['F_11'], dtype=np.float64)
         f_01 = np.asarray(cells['F_01'], dtype=np.float64)
@@ -444,6 +1592,8 @@ def evaluate_single_seed_calibration(per_seed_settings):
         nec_b = float(np.mean(f_11 - t_10))
         rec_ab_seeds = t_00 - f_00
         eta_mean = float(np.mean(rec_ab_seeds))
+        if len(rec_ab_seeds) > 1:
+            control_sds.append(float(np.std(rec_ab_seeds, ddof=1)))
 
         multi_errs.extend([abs((rel_a - eta_mean) - nec_a), abs((rel_b - eta_mean) - nec_b)])
         for eta_s in rec_ab_seeds:
@@ -454,67 +1604,138 @@ def evaluate_single_seed_calibration(per_seed_settings):
         'multi_seed_max': float(np.max(multi_errs)),
         'single_seed_mae': float(np.mean(single_errs)),
         'single_seed_max': float(np.max(single_errs)),
+        'control_recovery_mean_sd': float(np.mean(control_sds)) if control_sds else 0.0,
     }
 
 
-def evaluate_kpath_calibration(j_score, f_singles, t_singles, f_all, t_all, shared_keys=None):
+def evaluate_kpath_calibration(
+    j_score,
+    f_singles,
+    t_singles,
+    f_all,
+    t_all,
+    shared_keys=None,
+    fixed_offset=0.20,
+    keeps_param_count=True,
+    shared_upstream_source=True,
+    probe_threshold=0.08,
+    borderline_band=(0.10, 0.20),
+    n_seeds=5,
+):
+    """Evaluate K-pathway (K=4, K=6, etc.) calibration with control, fixed offset, pooled offset, and protocol (Table 8)."""
     names = list(f_singles.keys())
-    rel_all = j_score - f_all
-    nec_all = j_score - t_all
-    rec_all = t_all - f_all
+    rel_singles = {k: float(j_score - f_singles[k]) for k in names}
+    nec_singles = {k: float(j_score - t_singles[k]) for k in names}
+    rec_singles = {k: float(t_singles[k] - f_singles[k]) for k in names}
+
+    rel_all = float(j_score - f_all)
+    nec_all = float(j_score - t_all)
+    rec_all = float(t_all - f_all)
     ratio = (nec_all / rel_all) if abs(rel_all) > 1e-12 else 1.0
 
+    protocol = check_calibration_protocol(
+        rel_singles,
+        rec_all,
+        rec_singles=rec_singles,
+        keeps_param_count=keeps_param_count,
+        shared_upstream_source=shared_upstream_source,
+        probe_threshold=probe_threshold,
+        borderline_band=borderline_band,
+        n_seeds=n_seeds,
+    )
+    probe_key = protocol['probe_key']
+    rec_probe = protocol['rec_probe']
+    eta_pool = protocol['eta_pool']
+
     rows = {}
-    errs_plain, errs_prop, errs_shared = [], [], []
+    errs_plain, errs_prop, errs_fixed, errs_shared, errs_probe, errs_pooled = [], [], [], [], [], []
+    non_probe_shared, non_probe_probe, non_probe_pooled = [], [], []
     for k in names:
-        rel_k = j_score - f_singles[k]
-        nec_k = j_score - t_singles[k]
-        rec_k = t_singles[k] - f_singles[k]
+        rel_k = rel_singles[k]
+        nec_k = nec_singles[k]
+        rec_k = rec_singles[k]
         hat_shared = rel_k - rec_all
+        hat_probe = rel_k - rec_probe
+        hat_pooled = rel_k - eta_pool
+        hat_fixed = rel_k - float(fixed_offset)
         hat_prop = rel_k * ratio
+
         e_plain = abs(rel_k - nec_k)
         e_prop = abs(hat_prop - nec_k)
+        e_fixed = abs(hat_fixed - nec_k)
         e_shared = abs(hat_shared - nec_k)
+        e_probe = abs(hat_probe - nec_k)
+        e_pooled = abs(hat_pooled - nec_k)
+
         errs_plain.append(e_plain)
         errs_prop.append(e_prop)
+        errs_fixed.append(e_fixed)
         errs_shared.append(e_shared)
+        errs_probe.append(e_probe)
+        errs_pooled.append(e_pooled)
+        if k != probe_key:
+            non_probe_shared.append(e_shared)
+            non_probe_probe.append(e_probe)
+            non_probe_pooled.append(e_pooled)
+
         rows[k] = {
-            'damage': float(rel_k),
-            'retrained_cost': float(nec_k),
-            'recovery': float(rec_k),
-            'corrected_cost_shared': float(hat_shared),
-            'corrected_cost_prop': float(hat_prop),
+            'is_probe': k == probe_key,
+            'Rel': rel_k,
+            'Nec': nec_k,
+            'Rec': rec_k,
+            'Nec_hat_control': float(hat_shared),
+            'Nec_hat_probe': float(hat_probe),
+            'Nec_hat_pooled': float(hat_pooled),
+            'Nec_hat_fixed': float(hat_fixed),
+            'Nec_hat_prop': float(hat_prop),
             'abs_err_plain': float(e_plain),
             'abs_err_prop': float(e_prop),
-            'abs_err_shared': float(e_shared),
+            'abs_err_fixed': float(e_fixed),
+            'abs_err_control': float(e_shared),
+            'abs_err_probe': float(e_probe),
+            'abs_err_pooled': float(e_pooled),
         }
 
     new_vs_shared_gap = None
     if shared_keys is not None:
         shared_set = set(shared_keys)
-        sh_recs = [rows[k]['recovery'] for k in names if k in shared_set]
-        nw_recs = [rows[k]['recovery'] for k in names if k not in shared_set]
+        sh_recs = [rows[k]['Rec'] for k in names if k in shared_set]
+        nw_recs = [rows[k]['Rec'] for k in names if k not in shared_set]
         if sh_recs and nw_recs:
             new_vs_shared_gap = float(np.mean(nw_recs) - np.mean(sh_recs))
 
     return {
         'K': len(names),
-        'control': {'damage': float(rel_all), 'retrained_cost': float(nec_all), 'recovery': float(rec_all)},
+        'control': {'Rel': rel_all, 'Nec': nec_all, 'Rec': rec_all},
         'pathways': rows,
+        'protocol': protocol,
         'mae_plain': float(np.mean(errs_plain)),
         'mae_prop': float(np.mean(errs_prop)),
-        'mae_shared': float(np.mean(errs_shared)),
-        'max_err_shared': float(np.max(errs_shared)),
-        'mae_prop_minus_shared': float(np.mean(errs_prop) - np.mean(errs_shared)),
+        'mae_fixed': float(np.mean(errs_fixed)),
+        'max_err_fixed': float(np.max(errs_fixed)),
+        'mae_control': float(np.mean(errs_shared)),
+        'max_err_control': float(np.max(errs_shared)),
+        'mae_probe': float(np.mean(errs_probe)),
+        'max_err_probe': float(np.max(errs_probe)),
+        'mae_pooled': float(np.mean(errs_pooled)),
+        'max_err_pooled': float(np.max(errs_pooled)),
+        'non_probe_mae_control': float(np.mean(non_probe_shared)) if non_probe_shared else None,
+        'non_probe_max_control': float(np.max(non_probe_shared)) if non_probe_shared else None,
+        'non_probe_mae_probe': float(np.mean(non_probe_probe)) if non_probe_probe else None,
+        'non_probe_max_probe': float(np.max(non_probe_probe)) if non_probe_probe else None,
+        'non_probe_mae_pooled': float(np.mean(non_probe_pooled)) if non_probe_pooled else None,
+        'non_probe_max_pooled': float(np.max(non_probe_pooled)) if non_probe_pooled else None,
         'new_minus_shared_recovery': new_vs_shared_gap,
     }
 
 
 def ablation_error_rule(c_j, eta):
+    """Systematic error -c_J * eta from Proposition 1 (Eq. 12)."""
     return -c_j * eta
 
 
 def proposition1_bounds(c_j, c_s, delta, all_key=None):
+    """Proposition 1 and calibrated error bounds (Section 4.3 & Appendix A.3)."""
     raw_bound = float(delta * sum(abs(v) for v in c_s.values()))
     cal_bound = None
     if all_key is not None:
@@ -523,6 +1744,7 @@ def proposition1_bounds(c_j, c_s, delta, all_key=None):
 
 
 def local_quadratic_recovery(g_a, g_b, hessian):
+    """Local quadratic model of retraining recovery (Eq. 19, Appendix A.4)."""
     ga = np.asarray(g_a, dtype=np.float64)
     gb = np.asarray(g_b, dtype=np.float64)
     h_mat = np.asarray(hessian, dtype=np.float64)
@@ -534,78 +1756,8 @@ def local_quadratic_recovery(g_a, g_b, hessian):
     return {'R_a': r_a, 'R_b': r_b, 'cross': cross, 'R_ab_additive_grad': r_a + r_b + cross}
 
 
-def carryover_and_margin(dialogue_records):
-    total_e = 0
-    carryover = 0
-    margins = []
-    for rec in dialogue_records:
-        y = rec['labels']
-        p = rec['preds']
-        probs = rec['probs']
-        spk = rec['speakers']
-        for i in range(1, len(y)):
-            if spk[i] != spk[i - 1] and y[i] != y[i - 1]:
-                total_e += 1
-                if p[i] == y[i - 1]:
-                    carryover += 1
-                margins.append(probs[i][y[i - 1]] - probs[i][y[i]])
-    return {
-        'count_E': total_e,
-        'carryover_rate': float(carryover / max(total_e, 1)),
-        'mean_margin': float(np.mean(margins)) if margins else 0.0,
-    }
-
-
-def find_matched_older_key(attn_row, speakers, query_idx):
-    if query_idx < 2:
-        return None
-    target_mass = float(attn_row[query_idx - 1])
-    q_spk = speakers[query_idx]
-    best_j, best_diff = None, None
-    for j in range(query_idx - 1):
-        if speakers[j] != q_spk:
-            diff = abs(float(attn_row[j]) - target_mass)
-            if best_diff is None or diff < best_diff:
-                best_diff = diff
-                best_j = j
-    return best_j
-
-
-def mask_key_delta_h(h_i, v_j, attn_ij):
-    a = float(attn_ij)
-    if a >= 1.0 - 1e-12:
-        return np.zeros_like(h_i, dtype=np.float64)
-    return (a / (1.0 - a)) * (np.asarray(h_i, dtype=np.float64) - np.asarray(v_j, dtype=np.float64))
-
-
-def older_key_contrast(c_input_older, c_input_prev, c_gate_older, c_gate_prev):
-    return (c_input_older - c_input_prev) - (c_gate_older - c_gate_prev)
-
-
-def bias_switch_repair_rates(records_zero, records_phi):
-    assert len(records_zero) == len(records_phi)
-    total = 0
-    corrected = 0
-    broken = 0
-    for r0, r1 in zip(records_zero, records_phi):
-        for yt, pred0, pred1 in zip(r0['labels'], r0['preds'], r1['preds']):
-            total += 1
-            c0 = pred0 == yt
-            c1 = pred1 == yt
-            if (not c0) and c1:
-                corrected += 1
-            elif c0 and (not c1):
-                broken += 1
-    denom = max(total, 1)
-    return {
-        'total_turns': total,
-        'corrected_pct': float(100.0 * corrected / denom),
-        'broken_pct': float(100.0 * broken / denom),
-        'net_gain_pct': float(100.0 * (corrected - broken) / denom),
-    }
-
-
 def branch_stability_bound(candidates, w_g, delta_h):
+    """Fixed-weight GATE stability bound ||z(h') - z(h)||_2 <= D_x * tanh(varrho / 4) (Appendix A.2)."""
     candidates = np.asarray(candidates, dtype=np.float64)
     w_g = np.asarray(w_g, dtype=np.float64)
     delta_h = np.asarray(delta_h, dtype=np.float64)
@@ -617,67 +1769,6 @@ def branch_stability_bound(candidates, w_g, delta_h):
     d_logits = delta_h @ w_g
     varrho = float(np.max(d_logits) - np.min(d_logits))
     return float(d_x * np.tanh(varrho / 4.0))
-
-
-def feasibility_certificate_exact(logit_margins, pi=None, lam=None):
-    n_exp = len(logit_margins)
-    n_rivals = len(logit_margins[0])
-    gamma = [[Fraction(str(float(logit_margins[i][j]))) for j in range(n_rivals)] for i in range(n_exp)]
-    result = {'primal_certified_positive': False, 'dual_certified_nonpositive': False}
-    if pi is not None:
-        pi_q = [Fraction(str(max(0.0, float(v)))) for v in pi]
-        s_pi = sum(pi_q)
-        if s_pi > 0:
-            pi_q = [v / s_pi for v in pi_q]
-            primal_min = min(sum(pi_q[i] * gamma[i][j] for i in range(n_exp)) for j in range(n_rivals))
-            result['primal_exact_lower'] = float(primal_min)
-            result['primal_certified_positive'] = bool(primal_min > 0)
-    if lam is not None:
-        lam_q = [Fraction(str(max(0.0, float(v)))) for v in lam]
-        s_lam = sum(lam_q)
-        if s_lam > 0:
-            lam_q = [v / s_lam for v in lam_q]
-            dual_max = max(sum(gamma[i][j] * lam_q[j] for j in range(n_rivals)) for i in range(n_exp))
-            result['dual_exact_upper'] = float(dual_max)
-            result['dual_certified_nonpositive'] = bool(dual_max <= 0)
-    return result
-
-
-def feasibility_certificate(logit_margins, verify_exact=True):
-    gamma = np.asarray(logit_margins, dtype=np.float64)
-    n_exp, n_rivals = gamma.shape
-    c_obj = np.zeros(n_exp + 1, dtype=np.float64)
-    c_obj[-1] = -1.0
-    a_ub = np.hstack([-gamma.T, np.ones((n_rivals, 1), dtype=np.float64)])
-    b_ub = np.zeros(n_rivals, dtype=np.float64)
-    a_eq = np.zeros((1, n_exp + 1), dtype=np.float64)
-    a_eq[0, :n_exp] = 1.0
-    b_eq = np.array([1.0], dtype=np.float64)
-    bounds = [(0.0, 1.0)] * n_exp + [(None, None)]
-    res = linprog(c_obj, A_ub=a_ub, b_ub=b_ub, A_eq=a_eq, b_eq=b_eq, bounds=bounds, method='highs')
-    if not res.success:
-        return {'rho_star': float('nan'), 'feasible': False, 'pi': None, 'status': res.message}
-    pi = res.x[:n_exp]
-    rho = float(res.x[-1])
-    lam = None
-    if getattr(res, 'ineqlin', None) is not None and res.ineqlin.marginals is not None:
-        m = np.maximum(-np.asarray(res.ineqlin.marginals, dtype=np.float64), 0.0)
-        if m.sum() > 0:
-            lam = (m / m.sum()).tolist()
-    out = {
-        'rho_star': rho,
-        'feasible': bool(rho > 1e-9),
-        'pi': pi.tolist(),
-        'lambda': lam,
-        'status': res.message,
-    }
-    if verify_exact:
-        out['exact_certificate'] = feasibility_certificate_exact(gamma, pi=pi, lam=lam)
-        if out['exact_certificate']['primal_certified_positive']:
-            out['feasible'] = True
-        elif out['exact_certificate']['dual_certified_nonpositive']:
-            out['feasible'] = False
-    return out
 
 
 def _standardize_cm_wf1(cm, target_shares):
@@ -713,3 +1804,123 @@ def bayesian_bootstrap_standardized_ci(cm_a_by_seed, cm_b_by_seed, target_shares
         ])
     lo, hi = np.percentile(diffs, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
     return {'mean': point, 'ci_low': float(lo), 'ci_high': float(hi)}
+
+
+def filter_dialogue_subset(dialogue_records, subset_name):
+    """Filter turns i >= 1 in each dialogue into emotion_shift/stable or speaker_switch/same (Appendix C.3)."""
+    filtered = []
+    for rec in dialogue_records:
+        y = rec['labels']
+        p = rec['preds']
+        spk = rec['speakers']
+        probs = rec.get('probs')
+        fy, fp, fs, fprob = [], [], [], []
+        for i in range(1, len(y)):
+            if subset_name == 'emotion_shift':
+                keep = y[i] != y[i - 1]
+            elif subset_name == 'emotion_stable':
+                keep = y[i] == y[i - 1]
+            elif subset_name == 'speaker_switch':
+                keep = spk[i] != spk[i - 1]
+            elif subset_name == 'speaker_same':
+                keep = spk[i] == spk[i - 1]
+            else:
+                raise ValueError(f'Unknown subset: {subset_name}')
+            if keep:
+                fy.append(y[i])
+                fp.append(p[i])
+                fs.append(spk[i])
+                if probs is not None:
+                    fprob.append(probs[i])
+        entry = {'id': rec['id'], 'labels': fy, 'preds': fp, 'speakers': fs}
+        if probs is not None:
+            entry['probs'] = fprob
+        filtered.append(entry)
+    return filtered
+
+
+def _dialogue_confusion_tensor(arm_seeds, n_classes):
+    n_seeds = len(arm_seeds)
+    n_dlg = len(arm_seeds[0])
+    cms = np.zeros((n_seeds, n_dlg, n_classes, n_classes), dtype=np.float64)
+    for s in range(n_seeds):
+        for d, rec in enumerate(arm_seeds[s]):
+            for yt, yp in zip(rec['labels'], rec['preds']):
+                if 0 <= yt < n_classes and 0 <= yp < n_classes:
+                    cms[s, d, yt, yp] += 1.0
+    return cms
+
+
+def evaluate_subset_contrasts(records_by_arm, weights, n_classes=None, n_draws=10000, alpha=0.05, seed=42):
+    """Subset contrasts (emotion shifts vs stable turns; speaker switches vs same) with class-proportion matching (Appendix C.3)."""
+    arms = list(weights.keys())
+    if n_classes is None:
+        n_classes = _infer_n_classes({a: records_by_arm[a] for a in arms})
+
+    overall_counts = np.zeros(n_classes, dtype=np.float64)
+    for rec in records_by_arm[arms[0]][0]:
+        for yt in rec['labels'][1:]:
+            if 0 <= yt < n_classes:
+                overall_counts[yt] += 1.0
+    target_shares = overall_counts / max(overall_counts.sum(), 1.0)
+
+    def _subset_pair(sub_pos, sub_neg):
+        pos_arms = {a: [filter_dialogue_subset(s, sub_pos) for s in records_by_arm[a]] for a in arms}
+        neg_arms = {a: [filter_dialogue_subset(s, sub_neg) for s in records_by_arm[a]] for a in arms}
+
+        ci_pos = paired_contrast_bootstrap_ci(pos_arms, weights, n_draws=n_draws, alpha=alpha, seed=seed)
+        ci_neg = paired_contrast_bootstrap_ci(neg_arms, weights, n_draws=n_draws, alpha=alpha, seed=seed)
+
+        combined_arms = {}
+        combined_weights = {}
+        for a, w in weights.items():
+            combined_arms[f'{sub_pos}:{a}'] = pos_arms[a]
+            combined_weights[f'{sub_pos}:{a}'] = float(w)
+            combined_arms[f'{sub_neg}:{a}'] = neg_arms[a]
+            combined_weights[f'{sub_neg}:{a}'] = -float(w)
+        ci_diff = paired_contrast_bootstrap_ci(
+            combined_arms, combined_weights, n_draws=n_draws, alpha=alpha, seed=seed
+        )
+
+        pos_cms = {a: _dialogue_confusion_tensor(pos_arms[a], n_classes) for a in arms}
+        neg_cms = {a: _dialogue_confusion_tensor(neg_arms[a], n_classes) for a in arms}
+        n_seeds = len(records_by_arm[arms[0]])
+        n_dlg = len(records_by_arm[arms[0]][0])
+        rng = np.random.RandomState(seed)
+
+        def _std_eval(cms_dict, dlg_w):
+            vals = []
+            for s in range(n_seeds):
+                val = 0.0
+                for a, w in weights.items():
+                    cm = np.tensordot(dlg_w, cms_dict[a][s], axes=(0, 0))
+                    val += float(w) * _standardize_cm_wf1(cm, target_shares)
+                vals.append(val)
+            return float(np.mean(vals))
+
+        ones = np.ones(n_dlg, dtype=np.float64)
+        std_pos_pt = _std_eval(pos_cms, ones)
+        std_neg_pt = _std_eval(neg_cms, ones)
+        std_diff_pt = std_pos_pt - std_neg_pt
+        std_diffs = np.empty(n_draws, dtype=np.float64)
+        for k in range(n_draws):
+            draws = rng.randint(0, n_dlg, size=n_dlg)
+            counts = np.bincount(draws, minlength=n_dlg).astype(np.float64)
+            std_diffs[k] = _std_eval(pos_cms, counts) - _std_eval(neg_cms, counts)
+        s_lo, s_hi = np.percentile(std_diffs, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
+
+        return {
+            sub_pos: ci_pos,
+            sub_neg: ci_neg,
+            'difference': ci_diff,
+            'class_matched': {
+                sub_pos: std_pos_pt,
+                sub_neg: std_neg_pt,
+                'difference': {'mean': float(std_diff_pt), 'ci_low': float(s_lo), 'ci_high': float(s_hi)},
+            },
+        }
+
+    return {
+        'emotion_shift_vs_stable': _subset_pair('emotion_shift', 'emotion_stable'),
+        'speaker_switch_vs_same': _subset_pair('speaker_switch', 'speaker_same'),
+    }

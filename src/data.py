@@ -25,20 +25,33 @@ def build_permuted_speaker_indices(qmask, dia_len, dialogue_ids, seed, pad_idx):
     return out
 
 
-def apply_speaker_noise(qmask_tensor, noise_rate, n_speakers, rng=None):
-    if noise_rate <= 0.0:
-        return qmask_tensor
-    if rng is None:
-        rng = np.random.RandomState(0)
-    out = qmask_tensor.clone()
-    for i in range(out.size(0)):
-        if rng.rand() < noise_rate:
-            cur = int(torch.argmax(out[i]).item())
-            choices = [s for s in range(n_speakers) if s != cur]
-            if choices:
-                new_s = choices[rng.randint(len(choices))]
-                out[i].zero_()
-                out[i, new_s] = 1.0
+def _encode_local_speakers(raw_speakers, n_speakers):
+    if isinstance(raw_speakers, np.ndarray) and raw_speakers.ndim == 2:
+        return torch.FloatTensor(raw_speakers)
+    if isinstance(raw_speakers, list) and len(raw_speakers) > 0 and isinstance(
+        raw_speakers[0], (list, tuple, np.ndarray)
+    ):
+        return torch.FloatTensor(raw_speakers)
+    table = {}
+    qmask = torch.zeros(len(raw_speakers), n_speakers, dtype=torch.float32)
+    for i, spk in enumerate(raw_speakers):
+        key = str(spk)
+        if key not in table:
+            table[key] = len(table)
+        qmask[i, table[key] % n_speakers] = 1.0
+    return qmask
+
+
+def _collate_erc_batch(data):
+    dat = pd.DataFrame(data)
+    out = []
+    for i in dat:
+        if i < 3:
+            out.append(pad_sequence(dat[i]))
+        elif i < 6:
+            out.append(pad_sequence(dat[i], True))
+        else:
+            out.append(dat[i].tolist())
     return out
 
 
@@ -52,7 +65,7 @@ class IEMOCAPDataset(Dataset):
         text_feature_path=None,
         audio_feature_path=None,
         visual_feature_path=None,
-        speaker_noise=0.0,
+        return_sentences=False,
         seed=42,
     ):
         with open(path, 'rb') as f:
@@ -74,7 +87,7 @@ class IEMOCAPDataset(Dataset):
         self.data_t = torch.load(text_feature_path, map_location='cpu') if text_feature_path else self.video_text
         self.data_a = torch.load(audio_feature_path, map_location='cpu') if audio_feature_path else self.video_audio
         self.data_v = torch.load(visual_feature_path, map_location='cpu') if visual_feature_path else self.video_visual
-        self.speaker_noise = float(speaker_noise)
+        self.return_sentences = bool(return_sentences)
         self.seed = int(seed)
 
         if split == 'all':
@@ -94,11 +107,7 @@ class IEMOCAPDataset(Dataset):
     def __getitem__(self, index):
         vid = self.keys[index]
         qmask = torch.FloatTensor([[1, 0] if x == 'M' else [0, 1] for x in self.video_speakers[vid]])
-        if self.speaker_noise > 0.0:
-            qmask = apply_speaker_noise(
-                qmask, self.speaker_noise, n_speakers=2, rng=_dialogue_rng(self.seed, vid)
-            )
-        return (
+        item = (
             torch.FloatTensor(self.data_t[vid]),
             torch.FloatTensor(self.data_v[vid]),
             torch.FloatTensor(self.data_a[vid]),
@@ -107,17 +116,17 @@ class IEMOCAPDataset(Dataset):
             torch.LongTensor(self.video_labels[vid]),
             vid,
         )
+        if self.return_sentences:
+            sents = [str(s) for s in self.video_sentence[vid]]
+            return item + (sents,)
+        return item
 
     def __len__(self):
         return self.len
 
     @staticmethod
     def collate_fn(data):
-        dat = pd.DataFrame(data)
-        return [
-            pad_sequence(dat[i]) if i < 3 else pad_sequence(dat[i], True) if i < 6 else dat[i].tolist()
-            for i in dat
-        ]
+        return _collate_erc_batch(data)
 
 
 class MELDDataset(Dataset):
@@ -129,7 +138,7 @@ class MELDDataset(Dataset):
         visual_feature_path=None,
         train=True,
         split=None,
-        speaker_noise=0.0,
+        return_sentences=False,
         seed=42,
     ):
         with open(path, 'rb') as f:
@@ -153,7 +162,7 @@ class MELDDataset(Dataset):
         self.data_t = torch.load(text_feature_path, map_location='cpu') if text_feature_path else self.video_text
         self.data_a = torch.load(audio_feature_path, map_location='cpu') if audio_feature_path else self.video_audio
         self.data_v = torch.load(visual_feature_path, map_location='cpu') if visual_feature_path else self.video_visual
-        self.speaker_noise = float(speaker_noise)
+        self.return_sentences = bool(return_sentences)
         self.seed = int(seed)
 
         if split == 'valid' and self.valid_vid is not None:
@@ -175,12 +184,8 @@ class MELDDataset(Dataset):
 
     def __getitem__(self, index):
         vid = self.keys[index]
-        qmask = torch.FloatTensor(self.video_speakers[vid])
-        if self.speaker_noise > 0.0:
-            qmask = apply_speaker_noise(
-                qmask, self.speaker_noise, n_speakers=qmask.size(-1), rng=_dialogue_rng(self.seed, vid)
-            )
-        return (
+        qmask = _encode_local_speakers(self.video_speakers[vid], n_speakers=9)
+        item = (
             torch.FloatTensor(self.data_t[vid]),
             torch.FloatTensor(self.data_v[vid]),
             torch.FloatTensor(self.data_a[vid]),
@@ -189,17 +194,17 @@ class MELDDataset(Dataset):
             torch.LongTensor(self.video_labels[vid]),
             vid,
         )
+        if self.return_sentences:
+            sents = [str(s) for s in self.video_sentence[vid]]
+            return item + (sents,)
+        return item
 
     def __len__(self):
         return self.len
 
     @staticmethod
     def collate_fn(data):
-        dat = pd.DataFrame(data)
-        return [
-            pad_sequence(dat[i]) if i < 3 else pad_sequence(dat[i], True) if i < 6 else dat[i].tolist()
-            for i in dat
-        ]
+        return _collate_erc_batch(data)
 
 
 class M3EDDataset(Dataset):
@@ -208,11 +213,11 @@ class M3EDDataset(Dataset):
         path,
         split='train',
         n_speakers=9,
-        speaker_noise=0.0,
         seed=42,
         text_feature_path=None,
         audio_feature_path=None,
         visual_feature_path=None,
+        return_sentences=False,
     ):
         with open(path, 'rb') as f:
             payload = pickle.load(f)
@@ -222,8 +227,9 @@ class M3EDDataset(Dataset):
         self.speakers = payload['speakers']
         self.labels = payload['labels']
         self.series = payload.get('series', {})
+        self.sentences = payload.get('sentences', {})
         self.n_speakers = n_speakers
-        self.speaker_noise = float(speaker_noise)
+        self.return_sentences = bool(return_sentences)
         self.seed = int(seed)
 
         key_map = {'train': 'train_ids', 'valid': 'valid_ids', 'test': 'test_ids'}
@@ -232,20 +238,8 @@ class M3EDDataset(Dataset):
 
     def __getitem__(self, index):
         vid = self.keys[index]
-        spk = self.speakers[vid]
-        if isinstance(spk, np.ndarray) and spk.ndim == 2:
-            qmask = torch.FloatTensor(spk)
-        elif isinstance(spk, list) and len(spk) > 0 and isinstance(spk[0], (list, tuple, np.ndarray)):
-            qmask = torch.FloatTensor(spk)
-        else:
-            qmask = torch.zeros(len(spk), self.n_speakers, dtype=torch.float32)
-            for i, s in enumerate(spk):
-                qmask[i, int(s) % self.n_speakers] = 1.0
-        if self.speaker_noise > 0.0:
-            qmask = apply_speaker_noise(
-                qmask, self.speaker_noise, n_speakers=self.n_speakers, rng=_dialogue_rng(self.seed, vid)
-            )
-        return (
+        qmask = _encode_local_speakers(self.speakers[vid], n_speakers=self.n_speakers)
+        item = (
             torch.FloatTensor(self.data_t[vid]),
             torch.FloatTensor(self.data_v[vid]),
             torch.FloatTensor(self.data_a[vid]),
@@ -254,14 +248,78 @@ class M3EDDataset(Dataset):
             torch.LongTensor(self.labels[vid]),
             vid,
         )
+        if self.return_sentences:
+            sents = [str(s) for s in self.sentences.get(vid, [''] * len(self.labels[vid]))]
+            return item + (sents,)
+        return item
 
     def __len__(self):
         return self.len
 
     @staticmethod
     def collate_fn(data):
-        dat = pd.DataFrame(data)
-        return [
-            pad_sequence(dat[i]) if i < 3 else pad_sequence(dat[i], True) if i < 6 else dat[i].tolist()
-            for i in dat
-        ]
+        return _collate_erc_batch(data)
+
+
+class TextERCDataset(Dataset):
+    """Text-only dialogue ERC dataset loader for DailyDialog and EmoryNLP."""
+
+    def __init__(
+        self,
+        path,
+        split='train',
+        n_speakers=2,
+        seed=42,
+        text_feature_path=None,
+        return_sentences=False,
+    ):
+        with open(path, 'rb') as f:
+            payload = pickle.load(f)
+        self.data_t = torch.load(text_feature_path, map_location='cpu') if text_feature_path else payload['text']
+        self.speakers = payload['speakers']
+        self.labels = payload['labels']
+        self.sentences = payload.get('sentences', {})
+        self.n_speakers = int(n_speakers)
+        self.return_sentences = bool(return_sentences)
+        self.seed = int(seed)
+
+        key_map = {'train': 'train_ids', 'valid': 'valid_ids', 'test': 'test_ids'}
+        self.keys = list(payload[key_map[split]])
+        self.len = len(self.keys)
+
+    def __getitem__(self, index):
+        vid = self.keys[index]
+        text = torch.FloatTensor(self.data_t[vid])
+        n_utts = len(self.labels[vid])
+        dummy = torch.zeros((n_utts, 1), dtype=torch.float32)
+        qmask = _encode_local_speakers(self.speakers[vid], n_speakers=self.n_speakers)
+        item = (
+            text,
+            dummy,
+            dummy,
+            qmask,
+            torch.FloatTensor([1] * n_utts),
+            torch.LongTensor(self.labels[vid]),
+            vid,
+        )
+        if self.return_sentences:
+            sents = [str(s) for s in self.sentences.get(vid, [''] * n_utts)]
+            return item + (sents,)
+        return item
+
+    def __len__(self):
+        return self.len
+
+    @staticmethod
+    def collate_fn(data):
+        return _collate_erc_batch(data)
+
+
+class DailyDialogDataset(TextERCDataset):
+    def __init__(self, path, split='train', n_speakers=2, **kwargs):
+        super().__init__(path, split=split, n_speakers=n_speakers, **kwargs)
+
+
+class EmoryNLPDataset(TextERCDataset):
+    def __init__(self, path, split='train', n_speakers=9, **kwargs):
+        super().__init__(path, split=split, n_speakers=n_speakers, **kwargs)

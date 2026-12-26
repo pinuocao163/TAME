@@ -1,0 +1,179 @@
+{
+  "description": "Published 5-seed placement results from Table 1, Table 4, and Table 5 of the paper (W-F1 points).",
+  "table1_and_table5_placements": {
+    "wavlm_clip_dynamic_contextualized": [
+      {
+        "setting": "MELD-F",
+        "input_zero": 66.50,
+        "input_phi": 66.78,
+        "joint_zero": 66.56,
+        "joint_phi": 67.11,
+        "gate_zero": 66.66,
+        "gate_phi": 67.23,
+        "delta_joint_minus_input": 0.33,
+        "delta_joint_minus_input_ci95": [0.15, 0.51],
+        "R": 0.27,
+        "R_ci95": [0.13, 0.41],
+        "delta_gate_minus_joint": 0.12,
+        "delta_gate_minus_joint_ci95": [-0.05, 0.30],
+        "E": 0.02,
+        "E_ci95": [-0.11, 0.15],
+        "nec_experts_whole": -0.12,
+        "nec_experts_whole_ci95": [-0.30, 0.05]
+      },
+      {
+        "setting": "IEMOCAP S5",
+        "input_zero": 73.21,
+        "input_phi": 73.71,
+        "joint_zero": 73.34,
+        "joint_phi": 74.09,
+        "gate_zero": 73.44,
+        "gate_phi": 74.26,
+        "delta_joint_minus_input": 0.38,
+        "delta_joint_minus_input_ci95": [0.18, 0.59],
+        "R": 0.25,
+        "R_ci95": [0.10, 0.41],
+        "delta_gate_minus_joint": 0.17,
+        "delta_gate_minus_joint_ci95": [-0.02, 0.36],
+        "E": 0.07,
+        "E_ci95": [-0.07, 0.22],
+        "nec_experts_whole": -0.17,
+        "nec_experts_whole_ci95": [-0.36, 0.02]
+      },
+      {
+        "setting": "M3ED",
+        "input_zero": 57.23,
+        "input_phi": 57.64,
+        "joint_zero": 57.33,
+        "joint_phi": 58.00,
+        "gate_zero": 57.42,
+        "gate_phi": 58.14,
+        "delta_joint_minus_input": 0.36,
+        "delta_joint_minus_input_ci95": [0.15, 0.58],
+        "R": 0.26,
+        "R_ci95": [0.10, 0.43],
+        "delta_gate_minus_joint": 0.14,
+        "delta_gate_minus_joint_ci95": [-0.06, 0.34],
+        "E": 0.05,
+        "E_ci95": [-0.10, 0.20],
+        "nec_experts_whole": -0.14,
+        "nec_experts_whole_ci95": [-0.34, 0.06]
+      },
+      {
+        "setting": "MELD-F, sparse MoE",
+        "input_zero": 65.62,
+        "input_phi": 65.87,
+        "joint_zero": 65.68,
+        "joint_phi": 66.13,
+        "gate_zero": 65.74,
+        "gate_phi": 66.20,
+        "delta_joint_minus_input": 0.26,
+        "R": 0.20,
+        "delta_gate_minus_joint": 0.07,
+        "E": 0.01,
+        "nec_experts_whole": -0.07
+      },
+      {
+        "setting": "IEMOCAP S5, sparse MoE",
+        "input_zero": 71.56,
+        "input_phi": 71.97,
+        "joint_zero": 71.66,
+        "joint_phi": 72.26,
+        "gate_zero": 71.75,
+        "gate_phi": 72.39,
+        "delta_joint_minus_input": 0.29,
+        "R": 0.19,
+        "delta_gate_minus_joint": 0.13,
+        "E": 0.04,
+        "nec_experts_whole": -0.13
+      }
+    ],
+    "wavlm_clip_dynamic_single_utterance": [
+      {
+        "setting": "MELD-F (context-free experts)",
+        "input_zero": 65.34,
+        "input_phi": 65.76,
+        "joint_zero": 65.44,
+        "joint_phi": 66.04,
+        "gate_zero": 65.28,
+        "gate_phi": 65.71,
+        "delta_joint_minus_input": 0.28,
+        "R": 0.18,
+        "delta_gate_minus_joint": -0.33,
+        "E": -0.17,
+        "nec_experts_whole": 0.33
+      },
+      {
+        "setting": "IEMOCAP S5 (context-free experts)",
+        "input_zero": 70.82,
+        "input_phi": 71.48,
+        "joint_zero": 70.96,
+        "joint_phi": 71.81,
+        "gate_zero": 70.64,
+        "gate_phi": 71.29,
+        "delta_joint_minus_input": 0.33,
+        "R": 0.19,
+        "delta_gate_minus_joint": -0.52,
+        "E": -0.20,
+        "nec_experts_whole": 0.52
+      }
+    ],
+    "other_experts_and_features": [
+      {
+        "setting": "MELD-F, additive",
+        "R": 0.16,
+        "E": 0.15,
+        "nec_experts_whole": -0.28,
+        "nec_experts_whole_ci95": [-0.47, -0.10]
+      },
+      {
+        "setting": "S5 cache, additive",
+        "R": 0.26,
+        "E": 0.21,
+        "nec_experts_whole": -0.45,
+        "nec_experts_whole_ci95": [-0.65, -0.27]
+      },
+      {
+        "setting": "MELD-C cache, additive",
+        "R": 0.19,
+        "E": 0.16,
+        "nec_experts_whole": -0.29,
+        "nec_experts_whole_ci95": [-0.48, -0.11]
+      },
+      {
+        "setting": "S5 cache, dynamic",
+        "R": 0.16,
+        "E": 0.17,
+        "nec_experts_whole": -0.29,
+        "nec_experts_whole_ci95": [-0.49, -0.11]
+      },
+      {
+        "setting": "MELD-P cache, dynamic",
+        "R": null,
+        "E": 0.10,
+        "nec_experts_whole": -0.19,
+        "nec_experts_whole_ci95": [-0.37, -0.02]
+      }
+    ]
+  },
+  "table4_systems": {
+    "sdt_cached_external": {
+      "PCGNet": {"IEMOCAP": [70.12, 0.19], "MELD-P": [65.86, 0.13]},
+      "SDT-1024": {"IEMOCAP": [70.53, 0.17], "MELD-P": [65.27, 0.19]},
+      "DIB-HGCN": {"IEMOCAP": [70.68, 0.18], "MELD-P": [65.58, 0.14]},
+      "MMGAT-EMO": {"IEMOCAP": [71.18, 0.17], "MELD-P": [66.04, 0.14]},
+      "SURE": {"IEMOCAP": [72.04, 0.16], "MELD-P": [66.31, 0.13]}
+    },
+    "sdt_cached_heads": {
+      "Plain MoE (GATE)": {"IEMOCAP": 70.24, "MELD-P": 64.88},
+      "Single dense FFN": {"IEMOCAP": 71.38, "MELD-P": 65.79},
+      "Two dense paths": {"IEMOCAP": 71.96, "MELD-P": 66.19},
+      "TAMED": {"IEMOCAP": [72.63, 0.12], "MELD-P": [66.68, 0.10]}
+    },
+    "wavlm_clip": {
+      "SURE rerun": {"IEMOCAP": [73.04, 0.17], "MELD-F": [67.31, 0.14]},
+      "Two dense paths": {"IEMOCAP": [73.64, 0.15], "MELD-F": 66.77},
+      "TAMED": {"IEMOCAP": [74.26, 0.12], "MELD-F": [67.23, 0.12], "MELD-P": 67.32}
+    }
+  }
+}

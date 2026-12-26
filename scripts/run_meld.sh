@@ -3,7 +3,7 @@ set -euo pipefail
 
 DATA_DIR="${DATA_DIR:-data}"
 OUTPUT_DIR="${OUTPUT_DIR:-results/meld}"
-FEATURE_SET="${FEATURE_SET:-auto}"
+FEATURE_SET="${FEATURE_SET:-wavlm_clip}"
 MELD_SPLIT="${MELD_SPLIT:-MELD-F}"
 
 for SEED in 42 43 44 45 46; do

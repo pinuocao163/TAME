@@ -1,63 +1,80 @@
-# When Ablation Misleads: One Retrained Control Separates Reliance from Necessity in Multimodal Mixtures of Experts
+# When Ablation Misleads: Reliance, Necessity, and Shared Recovery in a Multimodal Mixture of Experts
 
-Official companion implementation for the paper *"When Ablation Misleads: One Retrained Control Separates Reliance from Necessity in Multimodal Mixtures of Experts"*.
+Official companion implementation for *"When Ablation Misleads: Reliance, Necessity, and Shared Recovery in a Multimodal Mixture of Experts"*.
 
 ## Overview
 
-In multimodal emotion recognition in conversation (ERC), a dialogue summary $h$ can enter a Mixture of Experts (MoE) through the router, through the experts, or through both. Evaluating these pathways by zeroing or ablating them in a trained checkpoint conflates **reliance** (how much fixed weights depend on a pathway) with **necessity** (how much performance degrades after retraining without it).
+Ablating a component of a trained model measures **reliance** (how much fixed weights depend on it), whereas architectural design depends on **necessity** (how much performance degrades after retraining without it). We study this gap through **recovery** ($\mathrm{Rec}(S) = T_S - F_S = \mathrm{Rel}(S) - \mathrm{Nec}(S)$) on context pathways in a multimodal Mixture of Experts (MoE) for emotion recognition in conversations (ERC).
 
 This repository implements:
 
-- **TAMED** (Two-stage Attention Multimodal Expert Decomposition) and matched architectural controls (additive/dynamic/alternative expert conditioning, matched single-path and two-path dense FFNs, Lean TAMED, single-stream backbones, and an independent sparse top-2 MoE).
-- **Controlled Context Placement (RQ1)**: isolating router access ($R = G(\text{Joint}) - G(\text{Input})$) and expert removal ($E = G(\text{Gate}) - G(\text{Joint})$), together with speaker-permutation, load-balancing stop-gradient, normalization-policy, frozen-attention, and context-free-expert controls.
-- **Reliance vs. Necessity & Single-Control Calibration (RQ2 & RQ3)**: fixed-checkpoint ablation ($F_S$) vs. retrained evaluation ($T_S$), recovery-account comparisons (Takeover, Additive, Proportional, and Shared Recovery), shared-source controls (frozen attention and separate second-stage attention), and 4-pathway calibration (router, experts, first-stage cross-modal attention, and view fusion).
-- **Statistical Testing & Diagnostics**: paired and crossed dialogue/seed bootstrap CIs (10,000 draws), Bonferroni multiplicity adjustment, non-inferiority testing ($\delta_{\text{NI}} = 0.15$), TOST equivalence testing ($\pm 0.10$ at 90\% CI), inverse-variance pooling, carryover and key-masking diagnostics, perturbation stability bounds, and exact rational LP feasibility certification.
+- **TAMED** (*Topology-Aware Mixture of Experts for Dialogue*, Section 3 & Appendix A.1) and controlled alternatives: dynamic and additive expert conditioning, six alternative conditioning mechanisms, matched-budget single-path and two-path dense FFNs, plain MoE heads, single-stream backbones, and an independent **sparse top-2 MoE** over eight feed-forward experts.
+- **Controlled Context Placement (RQ1, Tables 1 & 5, Figs. 6–8)**: separating router access ($R = G(\text{JOINT}) - G(\text{INPUT})$) from expert removal ($E = G(\text{GATE}) - G(\text{JOINT})$), along with speaker permutation, stop-gradient load balancing (`--sg-balance`), normalization policies, frozen attention, one-pass baseline, and context-free experts reading single utterances ($U_i^q$).
+- **Reliance vs. Necessity, Shared Recovery & Calibrated Ablation (RQ2 & RQ3, Tables 2 & 6–10, Figs. 3–5)**:
+  - Fixed-weight ablation ($F_S$) vs. retrained evaluation ($T_S$) for bias removal ($h_\Phi \to h_0$) and whole-summary removal ($h = 0$).
+  - Four accounts of recovery (**Takeover**, **Additive**, **Proportional**, **Shared**), repair overlap $\Omega = \mathrm{Rec}(a) + \mathrm{Rec}(b) - \mathrm{Rec}(ab) = O - O_F$, ratio $\gamma$, fixed-offset transfer ($0.20$), single-control calibration ($\hat{\eta} = \mathrm{Rec}(S_{\text{all}})$), control+probe pooled calibration ($\hat{\eta}_{\text{pool}} = \frac{1}{2}[\mathrm{Rec}(S_{\text{all}}) + \mathrm{Rec}(k^*)]$), and equal-budget redundancy comparison ($\hat{O}_{\text{all}} = O_F + \mathrm{Rec}(S_{\text{all}})$ vs. $\hat{O}_{\text{probe}} = O_F + \mathrm{Rec}(k^*)$).
+  - Source controls (frozen attention, separate second-stage attention, orthogonal placebo perturbation), unfrozen RoBERTa text encoder, DailyDialog and EmoryNLP validation corpora, and multi-pathway calibration at $K = 4$ (router, experts, first-stage attention, view fusion) and $K = 6$ (adding branch-gate biases and splitting first-stage biases into text vs. audio/video).
+  - The **two-part calibration check** (Section 4.4 & Table 9a/b): executable pre-training computational-graph structural check (`scripts/evaluate.py structural-check`), empirical largest-damage probe check ($|\mathrm{Rec}(k^*) - \mathrm{Rec}(S_{\text{all}})| \le 0.08$), borderline-band individual retraining ($[0.10, 0.20]$), validation-frozen protocol evaluation (`val-frozen-protocol`), failure-inclusive multi-pathway budget accounting ($K + 1$ models when structural passes and probe fails; `130` vs. `100` runs across all six $K \ge 4$ settings), and offset-source comparisons (Table 9b).
+- **Encoders, Language Models & Statistical Inference (Appendix B.1–B.3, C.3 & D)**:
+  - Feature extraction and fine-tuning scripts for RoBERTa-Large, Chinese RoBERTa-wwm-ext, EmoBERTa, WavLM-Large, and CLIP ViT-L/14 (`scripts/extract_features.py`), plus Qwen2.5-Omni-7B frozen-head, LoRA, and greedy generative scoring (`scripts/train_omni.py`).
+  - Paired and crossed whole-dialogue/seed bootstrap CIs (10,000 draws) accepting either `*_dialogues.pk` files or exported `confusion_matrices.json` directly, Bonferroni correction ($m = 4$, 98.75\% CIs), non-inferiority testing ($\delta_{\text{NI}} = 0.15$), TOST equivalence testing ($\pm 0.10$ at 90\% CI), Table 7a reliability and keep/drop decision error reporting both fixed full-sample reference and paired per-draw retrained reference, subset contrasts with class-proportion-matched reweighted confusion matrices, and fixed-weight routing stability bounds (Appendix A.2).
 
 ## Methodology Summary
 
-1. **Two-Stage Dialogue Context**: Modality-projected utterances $U^m \in \mathbb{R}^{L \times d}$ ($m \in \{T, A, V\}$, $d=128$) are contextualized across nine cross-modal branches via 8-head attention to form states $X^{p \to q}$. A single-head second-stage attention layer builds a summary $h_r = (A_r V)_i$ with relational bias $\Phi_{ij} = w_s \mathbf{1}[s_i = s_j] - w_t |i - j|$ ($w_s, w_t > 0$; $r = 0$ removes the bias while preserving content attention).
-2. **Controlled Context Placement**: Eight experts ($N = 8$, split into four bottleneck experts $\mathcal{B}$ and four direct experts $\mathcal{D}$) operate under three placements: `Input` (experts read $h$), `Joint` (router and experts read $h$), and `Gate` (router only reads $h$). By default, `Input` and `Joint` use dynamic per-channel gating $x + \sigma([x, h] U_d + b_d) \odot h$; the additive variant keeps identical parameter counts across placements.
-3. **Single-Control Calibrated Ablation**: For any non-empty subset of pathways $S$, reliance $\mathrm{Rel}(S) = J - F_S$, necessity $\mathrm{Nec}(S) = J - T_S$, and recovery $\mathrm{Rec}(S) = T_S - F_S$. Under shared recovery ($\mathrm{Rec}(S) = \eta + \epsilon_S$), a single retrained control without all studied pathways yields $\hat{\eta} = \mathrm{Rec}(S_{\text{all}})$, calibrating pathway costs and redundancy via $\widehat{\mathrm{Nec}}(a) = \mathrm{Rel}(a) - \hat{\eta}$ and $\hat{O} = O_F + \hat{\eta}$.
+1. **Two Stages of Dialogue Context (Section 3.2)**: Modality projections with sinusoidal positions and local speaker embeddings form $U^m \in \mathbb{R}^{L \times d}$ ($m \in \{T, A, V\}$, $d = 128$; $d = 256$ single-stream). Nine directed 8-head attention branches compute utterance states $X^{p \to q} = U^q + \mathrm{Drop}(\mathrm{MHA}(U^q, U^p, U^p))$ (Eq. 1). A single-head second-stage attention layer builds summary $h_r = (A_r V)_i$ with relational bias $\Phi_{ij} = w_s \mathbf{1}[s_i = s_j] - w_t |i - j|$ ($w_s, w_t > 0$, softplus-parameterized, initialized at $1.0$ and $0.1$; $r = 0$ removes the bias while keeping content attention; Eqs. 2–3).
+2. **Context-Routed Mixture of Experts (Section 3.3)**: A router $g(u) = \mathrm{softmax}(u W_g + b_g)$ weights $N = 8$ experts (four bottleneck experts $\mathcal{B}$ passing through a Gaussian VIB and four direct experts $\mathcal{D}$; Eq. 5) across three placements (Eq. 4): `input` (experts read $h$), `joint` (router and experts read $h$), and `gate` (router only reads $h$). By default, `input` and `joint` use dynamic experts reading $x + \sigma([x, h] U_d + b_d) \odot h$ (+0.30M params); `--expert-cond additive` keeps all placements at identical size.
+3. **Calibrated Ablation & Two-Part Check (Section 4.4)**: Under shared recovery ($\mathrm{Rec}(S) = \eta + \epsilon_S$), one all-off retrained control estimates $\hat{\eta} = \mathrm{Rec}(S_{\text{all}})$, calibrating pathway costs and redundancy via $\widehat{\mathrm{Nec}}(a) = \mathrm{Rel}(a) - \hat{\eta}$ and $\hat{O} = O_F + \hat{\eta}$ (Eq. 13). For $K \ge 3$, the protocol checks structure (preserved parameter count and shared upstream source), trains the largest-damage probe $k^* = \arg\max_k \mathrm{Rel}(k)$ alongside $S_{\text{all}}$, accepts if $|\mathrm{Rec}(k^*) - \mathrm{Rec}(S_{\text{all}})| \le 0.08$, and individually retrains any pathway whose calibrated cost falls in $[0.10, 0.20]$.
 
 ## Environment and Dependencies
 
 - Python 3.9+
 - PyTorch 2.1+ (CUDA recommended for multi-seed training)
 
-Install required packages:
+Install core dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
+
+If running the unfrozen RoBERTa text-encoder control (`--unfreeze-text-encoder`, Table 6 & Table 9), also install `transformers>=4.35.0`.
 
 ## Project Structure
 
 ```text
 .
 ├── configs/
-│   ├── datasets.json                # Dataset splits, feature dimensions, seeds, and default hyperparameters
-│   └── encoders.json                # Pretrained encoder and extraction specifications (Appendix B.1)
+│   ├── datasets.json                # Splits, feature dimensions, seeds, hyperparameters, and calibration defaults
+│   └── encoders.json                # Encoder extraction and fine-tuning specs (Appendix B.1)
 ├── data/
-│   └── README.md                    # Dataset acquisition, expected pickle schemas, and alignment notes
+│   └── README.md                    # Corpus acquisition, pickle schemas, and alignment notes
+├── results/
+│   ├── README.md                    # Published summary files and artifact export instructions (Appendix B.1)
+│   ├── seed_manifest.json           # Seed assignments (42..46, 42..56, 42..44) and exported confusion-matrix layout
+│   ├── table1_table5_placements.json# Published placement results (Tables 1, 4, and 5)
+│   ├── table6_rq2_summary.json      # Full 8-row Table 2, Table 6, Table 7a point errors, and redundancy comparison
+│   ├── table8_kpath_summary.json    # Table 8 (K=4, K=6) & Table 10 (K=4 unfrozen RoBERTa) per-pathway cells
+│   └── table9_check_25_settings.json# Table 9a/b: all 25 check settings (15 accepted, 10 rejected) & K>=4 budget
 ├── scripts/
-│   ├── train.py                     # Unified training, checkpoint selection, and fixed-weight ablation CLI
-│   ├── evaluate.py                  # Bootstrap CIs, TOST/NI tests, recovery accounts, diagnostics, profiling
-│   ├── run_experiments.py           # Full experiment suite dispatcher (RQ1, RQ2, source, fourpath, RQ3, tuning, sessions)
-│   ├── prepare_m3ed.py              # M3ED timestamp alignment (±0.10 s, 1 fps) and 38/7/11 series-disjoint split builder
-│   ├── plot_figures.py              # Generates Figures 4, 5, and 10 from RQ2 recovery results
-│   ├── run_iemocap.sh               # 5-seed IEMOCAP runner
-│   ├── run_meld.sh                  # 5-seed MELD runner
-│   └── run_m3ed.sh                  # 5-seed M3ED runner
+│   ├── train.py                     # Unified training, validation selection, fixed-weight ablation, and --eval-valid CLI
+│   ├── evaluate.py                  # Bootstrap CIs, TOST/NI, structural-check, redundancy-compare, val-frozen-protocol, Table 2/7/8/9/10
+│   ├── extract_features.py          # RoBERTa, Chinese RoBERTa, EmoBERTa, WavLM-Large, and CLIP ViT-L/14 pipelines (Appendix B.1)
+│   ├── train_omni.py                # Qwen2.5-Omni-7B frozen 8-expert/matched dense heads, LoRA config, and greedy generative scoring
+│   ├── run_experiments.py           # Experiment matrix runner (rq1, rq2, source, fourpath, fourpath_unfrozen, sixpath, new_corpora, rq3, sessions)
+│   ├── prepare_m3ed.py              # M3ED timestamp alignment (±0.10 s, 1 fps) and 38/7/11 series-disjoint splits
+│   ├── plot_figures.py              # Generates Figures 3–8 (relnec, recovery, calibration_all, dynseeds, placement_extra, controls)
+│   ├── run_iemocap.sh               # 5-seed IEMOCAP S5 runner (TAMED GATE)
+│   ├── run_meld.sh                  # 5-seed MELD-F runner (TAMED GATE)
+│   └── run_m3ed.sh                  # 5-seed M3ED runner (TAMED GATE)
 ├── src/
 │   ├── __init__.py
-│   ├── data.py                      # IEMOCAP, MELD (MELD-F/C/P), M3ED loaders, deterministic speaker noise & permutation
-│   ├── models.py                    # TAMEDModel, SingleStreamMoE, RelationalMoELayer, CrossModalAttention, fusion & losses
-│   ├── metrics.py                   # Estimands, four recovery accounts, K-path calibration, bootstrap CIs, LP certification
-│   └── diagnostics.py               # Model profiling, perturbation flip-rate and stability bound, key-mask builders
+│   ├── data.py                      # IEMOCAP, MELD (MELD-F/C/P), M3ED, DailyDialog, EmoryNLP loaders & speaker permutation
+│   ├── models.py                    # TAMEDModel (K=2/4/6), SingleStreamMoE, UnfrozenTextEncoder, fusion & losses (Eqs. 1-5, 14-18)
+│   ├── metrics.py                   # Estimands, four accounts, two-part check, failure-inclusive budget, redundancy & reliability bootstrap
+│   └── diagnostics.py               # Executable graph structural check, parameter/latency/memory profiling, and stability bound (Appendix A.2)
 ├── supplement/
-│   ├── README.md                    # Supplement export instructions
+│   ├── README.md                    # Per-dialogue confusion matrix and subset count export guide (Appendix B.1)
 │   ├── schema_confusion_matrix.json # Per-dialogue, per-seed confusion matrix schema
-│   └── schema_subset_counts.json    # Diagnostic subset count schema
+│   └── schema_subset_counts.json    # Subset count schema (emotion shifts/stable, speaker switches/same)
 ├── LICENSE
 ├── README.md
 └── requirements.txt
@@ -65,16 +82,19 @@ pip install -r requirements.txt
 
 ## Data Preparation
 
-Prepare dataset feature pickles following [`data/README.md`](data/README.md). Default feature dimensions and hyperparameters are loaded automatically from [`configs/datasets.json`](configs/datasets.json):
+Prepare dataset feature pickles following [`data/README.md`](data/README.md). Default feature dimensions and training settings are loaded from [`configs/datasets.json`](configs/datasets.json) (Table 3):
 
 | Dataset | Classes | Speakers | Split (Train / Valid / Test Dialogues) | Batch Size | Epochs | LR | $\tau$ | Class Weights |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | IEMOCAP (S5) | 6 | 2 | 108 / 12 / 31 | 16 | 150 | $10^{-4}$ | 1.0 | Inverse freq. |
 | MELD (`MELD-F`) | 7 | 9 | 1,039 / 114 / 280 | 8 | 50 | $5 \times 10^{-6}$ | 8.0 | None |
+| MELD (`MELD-C`) | 7 | 9 | 1,038 / 114 / 280 | 8 | 50 | $5 \times 10^{-6}$ | 8.0 | None |
 | MELD (`MELD-P`) | 7 | 9 | 1,037 / 115 / 280 | 8 | 50 | $5 \times 10^{-6}$ | 8.0 | None |
 | M3ED (Chinese) | 7 | 9 | 685 / 126 / 179 (38 / 7 / 11 series) | 8 | 60 | $2 \times 10^{-5}$ | 4.0 | None |
+| DailyDialog | 7 | 2 | Official splits (text-only) | 16 | 50 | $10^{-4}$ | 1.0 | None |
+| EmoryNLP | 7 | 9 | Official splits (text-only) | 8 | 50 | $2 \times 10^{-5}$ | 1.0 | None |
 
-All runs use Adam (`weight_decay=1e-5`), `dropout=0.5`, $d=128$ ($d=256$ for single-stream models), 8 stage-1 heads, 1 stage-2 head, $N=8$ experts, seeds `42..46` (15-seed checks use `42..56`), and validation-W-F1 checkpoint selection.
+All runs use Adam (`weight_decay=1e-5`), `dropout=0.5`, $d = 128$ ($d = 256$ single-stream), 8 stage-1 heads, 1 stage-2 head, $N = 8$ experts, seeds `42..46` (15-seed equivalence checks use `42..56`), and validation W-F1 checkpoint selection. Because RoBERTa is fine-tuned separately per fold and seed, pass each run its corresponding text features via `--text-features` (Appendix B.1).
 
 To assemble M3ED from aligned utterance features:
 
@@ -87,9 +107,9 @@ python scripts/prepare_m3ed.py \
   --out data/m3ed_multimodal_features.pkl
 ```
 
-## Training
+## Training and Ablation
 
-Run 5-seed TAMED (`Gate` placement) using the convenience scripts:
+Run 5-seed TAMED (`gate` placement, WavLM + CLIP default):
 
 ```bash
 bash scripts/run_iemocap.sh
@@ -97,96 +117,131 @@ bash scripts/run_meld.sh
 bash scripts/run_m3ed.sh
 ```
 
-Or invoke `scripts/train.py` directly for specific configurations:
+Or invoke `scripts/train.py` directly:
 
 ```bash
-# TAMED (Gate) on IEMOCAP Session 5 with WavLM + CLIP features
+# TAMED (GATE) on IEMOCAP S5 with WavLM + CLIP features
 python scripts/train.py \
   --dataset IEMOCAP --feature-set wavlm_clip \
+  --text-features path/to/roberta_s42.pt \
   --placement gate --bias-mode both --seed 42 \
   --save-ckpt --save-dialogues --output-dir results/iemocap
 
-# Dynamic Joint on MELD-F
+# Dynamic JOINT on MELD-F (default expert conditioning is dynamic)
 python scripts/train.py \
   --dataset MELD --meld-split MELD-F --feature-set wavlm_clip \
-  --placement joint --expert-cond dynamic --bias-mode both --seed 42 \
+  --text-features path/to/meld_roberta_s42.pt \
+  --placement joint --bias-mode both --seed 42 \
   --save-ckpt --save-dialogues --output-dir results/meld
 
-# Fixed-checkpoint bias ablation (F_01: router bias removed at inference)
+# Fixed-weight bias removal (F_01: router bias set to r=0 at inference)
 python scripts/train.py \
   --dataset MELD --meld-split MELD-F --feature-set wavlm_clip \
-  --placement joint --expert-cond dynamic --bias-mode both --seed 42 \
+  --text-features path/to/meld_roberta_s42.pt \
+  --placement joint --bias-mode both --seed 42 \
   --load-ckpt results/meld/MELD_tamed_joint_dynamic_both_s42.pt --eval-only \
   --eval-router-summary zero --eval-expert-summary phi \
   --save-dialogues --run-name meld_F01_s42 --output-dir results/meld
 
-# Independent sparse top-2 MoE (single stream, d=256, 8 experts, top-2)
+# Sparse top-2 MoE (single stream, d=256, 8 standard FFN experts, CE + L_bal)
 python scripts/train.py \
   --dataset IEMOCAP --feature-set wavlm_clip \
   --backbone single_multimodal --hidden-dim 256 --num-experts 8 --top-k 2 \
   --placement gate --bias-mode both --seed 42 --save-dialogues
+
+# Six-pathway intact model on MELD-F (Table 8, K=6)
+python scripts/train.py \
+  --dataset MELD --meld-split MELD-F --feature-set wavlm_clip \
+  --placement joint --bias-mode both \
+  --stage1-bias --stage1-text-summary phi --stage1-av-summary phi \
+  --fusion-bias-mode phi --fusion-summary phi \
+  --branch-gate-bias-mode phi --branch-gate-summary phi \
+  --seed 42 --save-ckpt --save-dialogues
 ```
 
-Each run writes a structured summary JSON (`<run_name>.json`) and, when `--save-dialogues` is set, per-dialogue predictions (`<run_name>_dialogues.pk`) for downstream bootstrap inference.
+Each run writes `<run_name>.json` and, when `--save-dialogues` is set, per-dialogue predictions `<run_name>_dialogues.pk` for bootstrap evaluation.
 
-## Evaluation and Diagnostics
+## Evaluation and Figures
 
-All statistical tests, recovery-account comparisons, and diagnostics are exposed through `scripts/evaluate.py`:
+All statistical analyses, calibration checks, and figure generators are exposed through `scripts/evaluate.py` and `scripts/plot_figures.py`:
 
 ```bash
-# Paired & crossed 95% CIs (10,000 draws), Bonferroni correction, NI (0.15), and TOST (±0.10)
+# Paired & crossed 95% CIs (10,000 draws), Bonferroni (m=4), NI (0.15), and TOST (±0.10)
 python scripts/evaluate.py compare \
   --arm-a results/gate_s42_dialogues.pk ... results/gate_s46_dialogues.pk \
   --arm-b results/joint_s42_dialogues.pk ... results/joint_s46_dialogues.pk \
   --draws 10000 --bonferroni-m 4 --ni-margin 0.15
 
-# Multi-arm linear contrast (e.g., R = (J_phi - J_0) - (I_phi - I_0) or repair overlap Omega)
+# Multi-arm linear contrast (R, E, Delta_int, Omega, or Rec(a) - Rec(ab))
 python scripts/evaluate.py compare-contrast \
   --arms-json arms.json --weights-json weights.json --draws 10000 --tost-margin 0.10
 
-# Evaluate all four recovery accounts (Table 7, Fig. 4, 5, 10) and 4-pathway calibration (Table 9)
+# Recovery accounts, Table 2 offset comparison, K=4 / K=6 calibration (Table 8), and ranking pairs
 python scripts/evaluate.py recovery-accounts \
-  --input-json rq2_cells.json --fourpath-json fourpath_cells.json --threshold 0.15
+  --input-json results/table6_rq2_summary.json \
+  --kpath-json results/table8_kpath_summary.json --threshold 0.15
 
-# Single-seed vs. 5-seed control calibration error (Section 4.3 & Appendix D)
+# Table 7a reliability via 10,000 crossed bootstrap draws (accepts *_dialogues.pk or confusion_matrices.json;
+# reports both fixed full-sample reference and paired per-draw retrained reference rates)
+python scripts/evaluate.py reliability \
+  --dialogue-arms-json rq2_dialogue_arms.json --draws 10000 --threshold 0.15 --fixed-offset 0.20
+
+# Equal-budget redundancy comparison: O_F vs. O_hat_all vs. O_hat_probe (paired & crossed CIs)
+python scripts/evaluate.py redundancy-compare \
+  --dialogue-arms-json rq2_dialogue_arms.json --draws 10000
+
+# Executable pre-training computational-graph structural check (Section 4.4 & Table 9a)
+python scripts/evaluate.py structural-check \
+  --dataset IEMOCAP --placement joint --expert-cond dynamic --removal-kind whole
+
+# Validation-split probe selection & accept/reject with frozen test-split evaluation
+python scripts/evaluate.py val-frozen-protocol --input-json val_test_split_protocol.json
+
+# Table 9a/b two-part calibration check, offset-source comparison, and failure-inclusive K>=4 budget
+python scripts/evaluate.py protocol-check --input-json results/table9_check_25_settings.json
+
+# Subset contrasts (emotion shifts vs. stable; speaker switches vs. same) + class-matched CIs (Appendix C.3)
+python scripts/evaluate.py subsets --arms-json arms.json --weights-json weights.json
+
+# Single-seed vs. 5-seed control calibration error (Appendix D.2)
 python scripts/evaluate.py single-seed --input-json rq2_per_seed.json
 
-# Carryover rate on set E and fixed-weight bias-switch repair rates (Appendix F)
-python scripts/evaluate.py diagnostics \
-  --zero-dialogues results/zero_s42_dialogues.pk ... \
-  --phi-dialogues results/phi_s42_dialogues.pk ...
+# Parameter count, latency, and peak memory (Appendix C.3)
+python scripts/evaluate.py profile --dataset IEMOCAP --feature-set cached --variant tamed
 
-# Parameter count, latency (ms/dialogue), and peak memory (Appendix C.3)
-python scripts/evaluate.py profile --dataset IEMOCAP --feature-set sdt --variant tamed
+# Qwen2.5-Omni-7B matched dense vs. 8-expert head budget & greedy generative scoring (Appendix B.1 & C.3)
+python scripts/train_omni.py head-summary --d-in 3584 --hidden-dim 256 --n-classes 6
+python scripts/train_omni.py score-generative --predictions-json omni_preds.json
 
-# Exact rational LP feasibility certification (Appendix A.2 & F)
-python scripts/evaluate.py feasibility --margins-json turn_margins.json
-
-# Plot Figures 4, 5, and 10
-python scripts/plot_figures.py --rq2-json rq2_cells.json --out-dir results/figures
+# Generate Figures 3–5 (and optionally Figs. 6–8 with --seeds-json, --fig7-json, --fig8-json)
+python scripts/plot_figures.py --rq2-json results/table6_rq2_summary.json --out-dir results/figures
 ```
 
 ## Reproducing Paper Experiments
 
-Use `scripts/run_experiments.py` to generate (with `--dry-run`) or execute the exact experiment matrices corresponding to every table and figure in the paper:
+Use `scripts/run_experiments.py` to preview (`--dry-run`) or run every experiment matrix in the paper:
 
 | Suite (`--suite`) | Paper Coverage |
 | --- | --- |
-| `rq1` | Table 1, Table 10, Table 11, Fig. 6, Fig. 8: dynamic/additive placements, sparse top-2 MoE, context-free experts, stop-gradient (`--sg-balance`), speaker permutation, normalization policies, frozen attention, one-pass baseline |
-| `rq2` | Table 4, Table 5, Table 6, Table 7, Fig. 3, Fig. 4, Fig. 5, Fig. 10: dynamic `Joint` intact (`T11`), checkpoint ablations (`F01/F10/F00`, whole-summary drops, mean/resample controls), retrained counterparts, and sparse top-2 MoE calibration |
-| `source` | Table 8: shared-source controls (frozen attention from `dense_single`, `--separate-stage2` attention) and equal-size whole-summary removal with additive experts |
-| `fourpath` | Table 9: 4-pathway bias calibration (router, experts, first-stage cross-modal attention, and view fusion) |
-| `rq3` | Table 3, Fig. 8, Fig. 9, Fig. 11, Fig. 12: Lean TAMED, matched dense FFNs (`dense_single`, `dense_two_path`), component ablations, speaker noise (5/10/15\%), expert count sweep ($N \in \{4, 8, 16, 32\}$), single-stream backbones, 6 conditioning alternatives, M3ED AffectDenseFace |
-| `tuning` | Appendix C.2: learning-rate grid ($5 \times 10^{-6}$ to $10^{-4}$), gate LR multipliers ($1\times, 10\times, 100\times$), and learnable $h$-scaling |
-| `sessions` | Appendix B.2: 5-fold IEMOCAP held-out session rotation (`--session-cond dynamic` or `additive`) |
+| `rq1` | Tables 1 & 5, Figs. 6–8: dynamic/additive placements, sparse top-2 MoE, context-free experts, `--sg-balance`, speaker permutation, normalization policies, frozen attention, one-pass baseline |
+| `rq2` | Tables 2, 6 & 7, Figs. 3–5: dynamic `joint` intact (`T11`), fixed-weight bias & whole-summary ablations, retrained counterparts, and sparse top-2 MoE bias removal (add `--fifteen-seeds` for 15-seed checks) |
+| `source` | Tables 2, 6 & 9, Appendix D.1: frozen attention, separate second-stage attention, orthogonal placebo perturbation, additive whole-summary removal, additive context-free whole-summary removal, and unfrozen RoBERTa text encoder |
+| `fourpath` | Tables 2, 8 & 9: $K = 4$ bias pathways (router, experts, first-stage cross-modal attention, view fusion) |
+| `fourpath_unfrozen` | Table 9a (last row): $K = 4$ bias pathways with `--unfreeze-text-encoder` on MELD-F and IEMOCAP S5 |
+| `sixpath` | Tables 8 & 9: $K = 6$ bias pathways on MELD-F (router, experts, first-stage text only, first-stage audio/video, view fusion, branch gates) |
+| `new_corpora` | Tables 2 & 9, Appendix D.2: DailyDialog and EmoryNLP two-pathway bias removal set in advance |
+| `rq3` | Table 4, Figs. 7–8, Appendix C.2–C.3: head controls (`plain_moe`, `plain_moe_sup`, `dense_single`, `dense_two_path`), component ablations, expert count sweep ($N \in \{4, 8, 16, 32\}$), single-stream backbones, 6 conditioning alternatives, MELD-C learning-rate grid, M3ED AffectDenseFace |
+| `sessions` | Appendix B.2: 5-fold IEMOCAP held-out session rotation (Sessions 1–5) |
 
-Example (preview commands with `--dry-run`, add `--fifteen-seeds` for 15-seed equivalence checks):
+Examples:
 
 ```bash
 python scripts/run_experiments.py --suite rq1 --dataset MELD --meld-split MELD-F --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite rq2 --dataset IEMOCAP --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite source --dataset MELD --meld-split MELD-F --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite fourpath --dataset IEMOCAP --feature-set wavlm_clip --dry-run
+python scripts/run_experiments.py --suite sixpath --dataset MELD --meld-split MELD-F --feature-set wavlm_clip --dry-run
+python scripts/run_experiments.py --suite new_corpora --dry-run
 ```
 
 ## License
@@ -195,4 +250,4 @@ This project is released under the [MIT License](LICENSE).
 
 ## Acknowledgements
 
-The nine-branch cross-modal attention backbone and gated view fusion build upon [SDT](https://github.com/butterfliesss/SDT) (Ma et al., 2023). We thank the creators of the IEMOCAP, MELD, and M3ED corpora, as well as the open-source teams behind PyTorch, RoBERTa, Chinese RoBERTa-wwm-ext, WavLM, and CLIP.
+The nine-branch cross-modal attention backbone and gated view fusion build upon [SDT](https://github.com/butterfliesss/SDT) (Ma et al., 2024). We thank the creators of the IEMOCAP, MELD, M3ED, DailyDialog, and EmoryNLP corpora, as well as the open-source teams behind PyTorch, RoBERTa, Chinese RoBERTa-wwm-ext, WavLM, and CLIP.

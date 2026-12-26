@@ -2,7 +2,81 @@ import time
 import numpy as np
 import torch
 
-from .metrics import branch_stability_bound, find_matched_older_key
+from .metrics import branch_stability_bound
+
+
+def _count_non_bias_scalar_params(model):
+    """Count parameters excluding the scalar relational bias scales (raw_w_spk, raw_w_dist)."""
+    scalar_bias_suffixes = ('raw_w_spk', 'raw_w_dist', 'expert_raw_w_spk', 'expert_raw_w_dist')
+    total = 0
+    for name, param in model.named_parameters():
+        if name.endswith(scalar_bias_suffixes) and param.numel() == 1:
+            continue
+        total += int(param.numel())
+    return total
+
+
+def inspect_structural_check(model_intact, retrained_models=None, removal_kind='bias'):
+    """Executable pre-training computational-graph structural check (Section 4.4 & Table 9a).
+
+    Checks two architecture-level conditions strictly before training or inspecting any scores:
+      1. keeps_param_count: every retrained single-pathway removal model preserves the intact
+         non-scalar-bias parameter count (catches e.g. dynamic whole-summary removal, where GATE
+         drops the 0.30M conditioner.gate parameters relative to dynamic JOINT).
+      2. shared_upstream_source: router and experts in every RelationalMoELayer share the same
+         upstream Stage-2 summary attention module (not separate_stage2 / expert_q is None).
+         For K >= 4 models, router and experts continue to share the Stage-2 summary tensor h,
+         while added pathways are parameter-preserving bias removals on existing attention/gate layers.
+    """
+    intact_total = int(sum(p.numel() for p in model_intact.parameters()))
+    intact_non_bias = _count_non_bias_scalar_params(model_intact)
+
+    # 1. Parameter-count preservation across retrained removal variants
+    param_deltas = {}
+    keeps_param_count = True
+    if retrained_models:
+        for pname, mod in retrained_models.items():
+            cand_non_bias = _count_non_bias_scalar_params(mod)
+            delta = cand_non_bias - intact_non_bias
+            param_deltas[pname] = int(delta)
+            if delta != 0:
+                keeps_param_count = False
+    elif removal_kind == 'whole':
+        # Infer from intact model alone: dynamic/non-additive expert conditioners are dropped in GATE.
+        for layer in model_intact.iter_moe_layers():
+            if layer.conditioner is not None and layer.expert_cond != 'additive':
+                cond_params = sum(p.numel() for p in layer.conditioner.parameters())
+                if cond_params > 0:
+                    keeps_param_count = False
+                    param_deltas['experts'] = param_deltas.get('experts', 0) - int(cond_params)
+
+    # 2. Upstream Stage-2 summary sharing between router and experts
+    moe_layers = list(model_intact.iter_moe_layers())
+    separate_layers = [
+        idx for idx, layer in enumerate(moe_layers)
+        if getattr(layer, 'separate_stage2', False) or getattr(layer, 'expert_q', None) is not None
+    ]
+    shared_upstream_source = len(separate_layers) == 0
+
+    reasons = []
+    if not keeps_param_count:
+        reasons.append('parameters')
+    if not shared_upstream_source:
+        reasons.append('source')
+    structural_pass = len(reasons) == 0
+
+    return {
+        'removal_kind': removal_kind,
+        'structural_pass': structural_pass,
+        'structural_check': 'pass' if structural_pass else '+'.join(reasons),
+        'keeps_param_count': keeps_param_count,
+        'shared_upstream_source': shared_upstream_source,
+        'intact_total_params': intact_total,
+        'intact_non_bias_params': intact_non_bias,
+        'retrained_param_deltas': param_deltas,
+        'n_moe_layers': len(moe_layers),
+        'separate_stage2_layer_indices': separate_layers,
+    }
 
 
 def profile_model(model, sample_inputs, n_warmup=5, n_passes=50, device='cpu'):
@@ -37,7 +111,8 @@ def profile_model(model, sample_inputs, n_warmup=5, n_passes=50, device='cpu'):
     }
 
 
-def perturbation_flip_rate(model, sample_inputs, donor_delta_h, layer_idx=0):
+def perturbation_stability_check(model, sample_inputs, donor_delta_h, layer_idx=0):
+    """Verify fixed-weight GATE stability bound ||z(h') - z(h)||_2 <= D_x tanh(varrho/4) (Appendix A.2)."""
     model.eval()
     layer = list(model.iter_moe_layers())[layer_idx]
 
@@ -49,7 +124,7 @@ def perturbation_flip_rate(model, sample_inputs, donor_delta_h, layer_idx=0):
         x_state = layer.last_x
 
         if h_phi is None or x_state is None:
-            return {'flip_rate': 0.0, 'median_drift_ratio': 0.0, 'valid_turns': 0}
+            return {'flip_rate': 0.0, 'median_drift_ratio': 0.0, 'max_drift_ratio': 0.0, 'valid_turns': 0}
 
         dh = donor_delta_h.to(h_phi.device)
         dh_norm = dh.norm(dim=-1, keepdim=True).clamp_min(1e-12)
@@ -65,10 +140,8 @@ def perturbation_flip_rate(model, sample_inputs, donor_delta_h, layer_idx=0):
             and layer.norm_policy in ('default', 'neither_ln')
         ):
             w_g = layer.router_out.weight.detach().t().cpu().numpy()
-            h_clean_s = layer.h_scale * h_phi
-            h_pert_s = layer.h_scale * (h_phi + scaled_dh)
-            w_clean = layer._apply_topk(layer.router_out(layer.router_ln(x_state + h_clean_s)))
-            w_pert = layer._apply_topk(layer.router_out(layer.router_ln(x_state + h_pert_s)))
+            w_clean = layer._apply_topk(layer.router_out(layer.router_ln(x_state + h_phi)))
+            w_pert = layer._apply_topk(layer.router_out(layer.router_ln(x_state + h_phi + scaled_dh)))
             v_stack = torch.stack([exp(x_state, shortcut=x_state) for exp in layer.experts], dim=2)
             if not layer.ungrouped and layer.vib_mu is not None:
                 proj = layer.vib_mu.weight.detach().t()
@@ -82,12 +155,12 @@ def perturbation_flip_rate(model, sample_inputs, donor_delta_h, layer_idx=0):
             z_clean = (w_clean.unsqueeze(-1) * v_contrib).sum(dim=2)
             z_pert = (w_pert.unsqueeze(-1) * v_contrib).sum(dim=2)
             drifts = (z_pert - z_clean).norm(dim=-1).cpu().numpy()
-            dh_s_np = (layer.h_scale * scaled_dh).cpu().numpy()
+            dh_np = scaled_dh.cpu().numpy()
             v_np = v_contrib.cpu().numpy()
             for b in range(umask.size(0)):
                 for i in range(umask.size(1)):
                     if umask[b, i]:
-                        bound = branch_stability_bound(v_np[b, i], w_g, dh_s_np[b, i])
+                        bound = branch_stability_bound(v_np[b, i], w_g, dh_np[b, i])
                         if bound > 1e-12:
                             drift_ratios.append(float(drifts[b, i] / bound))
 
@@ -102,25 +175,9 @@ def perturbation_flip_rate(model, sample_inputs, donor_delta_h, layer_idx=0):
         return {
             'flip_rate': flip_rate,
             'median_drift_ratio': float(np.median(drift_ratios)) if drift_ratios else None,
+            'max_drift_ratio': float(np.max(drift_ratios)) if drift_ratios else None,
             'valid_turns': int(umask.sum().item()),
         }
 
 
-def build_prev_and_older_key_masks(attn_phi, speakers, lengths):
-    bsz, seq_len, _ = attn_phi.shape
-    prev_idx = torch.full((bsz, seq_len), -1, dtype=torch.long)
-    older_idx = torch.full((bsz, seq_len), -1, dtype=torch.long)
-    matched_count = 0
-    transition_count = 0
-    for b in range(bsz):
-        n = int(lengths[b])
-        spk = speakers[b][:n]
-        for i in range(1, n):
-            if spk[i] != spk[i - 1]:
-                transition_count += 1
-                prev_idx[b, i] = i - 1
-                j = find_matched_older_key(attn_phi[b, i, :n].cpu().numpy(), spk, i)
-                if j is not None:
-                    older_idx[b, i] = j
-                    matched_count += 1
-    return prev_idx, older_idx, {'transitions': transition_count, 'matched_older': matched_count}
+perturbation_flip_rate = perturbation_stability_check

@@ -1,20 +1,33 @@
-from .data import IEMOCAPDataset, M3EDDataset, MELDDataset, build_permuted_speaker_indices
+from .data import (
+    DailyDialogDataset,
+    EmoryNLPDataset,
+    IEMOCAPDataset,
+    M3EDDataset,
+    MELDDataset,
+    TextERCDataset,
+    build_permuted_speaker_indices,
+)
 from .models import (
     MaskedEvidentialLoss,
     MaskedKLDivLoss,
     MaskedNLLLoss,
     SingleStreamMoE,
     TAMEDModel,
+    UnfrozenTextEncoder,
 )
 
 __all__ = [
+    'DailyDialogDataset',
+    'EmoryNLPDataset',
     'IEMOCAPDataset',
     'M3EDDataset',
     'MELDDataset',
+    'TextERCDataset',
     'build_permuted_speaker_indices',
     'MaskedEvidentialLoss',
     'MaskedKLDivLoss',
     'MaskedNLLLoss',
     'SingleStreamMoE',
     'TAMEDModel',
+    'UnfrozenTextEncoder',
 ]

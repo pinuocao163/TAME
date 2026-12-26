@@ -11,6 +11,15 @@
     "epochs": 3,
     "loss": "unweighted_ce"
   },
+  "unfrozen_roberta_large": {
+    "model_name": "roberta-large",
+    "layer": 24,
+    "pooling": "cls",
+    "dim": 1024,
+    "max_length": 128,
+    "lr": 2e-5,
+    "frozen": false
+  },
   "chinese_roberta_wwm_ext": {
     "model_name": "hfl/chinese-roberta-wwm-ext",
     "layer": 12,

@@ -19,6 +19,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.data import (
+    DailyDialogDataset,
+    EmoryNLPDataset,
     IEMOCAPDataset,
     M3EDDataset,
     MELDDataset,
@@ -30,6 +32,7 @@ from src.models import (
     MaskedNLLLoss,
     SingleStreamMoE,
     TAMEDModel,
+    UnfrozenTextEncoder,
 )
 
 
@@ -85,6 +88,7 @@ def build_loaders(args, ds_cfg):
     batch_size = args.batch_size
     gen = torch.Generator()
     gen.manual_seed(args.seed)
+    ret_sents = args.unfreeze_text_encoder
 
     if args.dataset == 'IEMOCAP':
         trainset = IEMOCAPDataset(
@@ -94,7 +98,7 @@ def build_loaders(args, ds_cfg):
             text_feature_path=args.text_features,
             audio_feature_path=args.audio_features,
             visual_feature_path=args.visual_features,
-            speaker_noise=args.speaker_noise,
+            return_sentences=ret_sents,
             seed=args.seed,
         )
         testset = IEMOCAPDataset(
@@ -104,7 +108,7 @@ def build_loaders(args, ds_cfg):
             text_feature_path=args.text_features,
             audio_feature_path=args.audio_features,
             visual_feature_path=args.visual_features,
-            speaker_noise=args.speaker_noise,
+            return_sentences=ret_sents,
             seed=args.seed,
         )
         train_sampler, valid_sampler = get_train_valid_sampler(trainset, args.valid_ratio, args.seed)
@@ -128,7 +132,7 @@ def build_loaders(args, ds_cfg):
                 visual_feature_path=args.visual_features,
                 train=True,
                 split=None,
-                speaker_noise=args.speaker_noise,
+                return_sentences=ret_sents,
                 seed=args.seed,
             )
             testset = MELDDataset(
@@ -138,7 +142,7 @@ def build_loaders(args, ds_cfg):
                 visual_feature_path=args.visual_features,
                 train=False,
                 split='test',
-                speaker_noise=args.speaker_noise,
+                return_sentences=ret_sents,
                 seed=args.seed,
             )
             train_sampler, valid_sampler = get_train_valid_sampler(trainset, args.valid_ratio, args.seed)
@@ -160,7 +164,7 @@ def build_loaders(args, ds_cfg):
             visual_feature_path=args.visual_features,
             train=True,
             split='train',
-            speaker_noise=args.speaker_noise,
+            return_sentences=ret_sents,
             seed=args.seed,
         )
         testset = MELDDataset(
@@ -170,7 +174,7 @@ def build_loaders(args, ds_cfg):
             visual_feature_path=args.visual_features,
             train=False,
             split='test',
-            speaker_noise=args.speaker_noise,
+            return_sentences=ret_sents,
             seed=args.seed,
         )
         if trainset.valid_vid is not None and len(trainset.valid_vid) > 0:
@@ -181,7 +185,7 @@ def build_loaders(args, ds_cfg):
                 visual_feature_path=args.visual_features,
                 train=False,
                 split='valid',
-                speaker_noise=args.speaker_noise,
+                return_sentences=ret_sents,
                 seed=args.seed,
             )
             train_loader = DataLoader(
@@ -203,35 +207,72 @@ def build_loaders(args, ds_cfg):
         )
         return train_loader, valid_loader, test_loader
 
+    if args.dataset in ('DailyDialog', 'EmoryNLP'):
+        ds_cls = DailyDialogDataset if args.dataset == 'DailyDialog' else EmoryNLPDataset
+        trainset = ds_cls(
+            data_path,
+            split='train',
+            n_speakers=ds_cfg['n_speakers'],
+            seed=args.seed,
+            text_feature_path=args.text_features,
+            return_sentences=ret_sents,
+        )
+        validset = ds_cls(
+            data_path,
+            split='valid',
+            n_speakers=ds_cfg['n_speakers'],
+            seed=args.seed,
+            text_feature_path=args.text_features,
+            return_sentences=ret_sents,
+        )
+        testset = ds_cls(
+            data_path,
+            split='test',
+            n_speakers=ds_cfg['n_speakers'],
+            seed=args.seed,
+            text_feature_path=args.text_features,
+            return_sentences=ret_sents,
+        )
+        train_loader = DataLoader(
+            trainset, batch_size=batch_size, shuffle=True, collate_fn=trainset.collate_fn, generator=gen
+        )
+        valid_loader = DataLoader(
+            validset, batch_size=batch_size, shuffle=False, collate_fn=validset.collate_fn
+        )
+        test_loader = DataLoader(
+            testset, batch_size=batch_size, shuffle=False, collate_fn=testset.collate_fn
+        )
+        return train_loader, valid_loader, test_loader
+
     trainset = M3EDDataset(
         data_path,
         split='train',
         n_speakers=ds_cfg['n_speakers'],
-        speaker_noise=args.speaker_noise,
         seed=args.seed,
         text_feature_path=args.text_features,
         audio_feature_path=args.audio_features,
         visual_feature_path=args.visual_features,
+        return_sentences=ret_sents,
     )
     validset = M3EDDataset(
         data_path,
         split='valid',
         n_speakers=ds_cfg['n_speakers'],
-        speaker_noise=args.speaker_noise,
         seed=args.seed,
         text_feature_path=args.text_features,
         audio_feature_path=args.audio_features,
         visual_feature_path=args.visual_features,
+        return_sentences=ret_sents,
     )
     testset = M3EDDataset(
         data_path,
         split='test',
         n_speakers=ds_cfg['n_speakers'],
-        speaker_noise=args.speaker_noise,
         seed=args.seed,
         text_feature_path=args.text_features,
         audio_feature_path=args.audio_features,
         visual_feature_path=args.visual_features,
+        return_sentences=ret_sents,
     )
     train_loader = DataLoader(
         trainset, batch_size=batch_size, shuffle=True, collate_fn=trainset.collate_fn, generator=gen
@@ -248,6 +289,14 @@ def build_loaders(args, ds_cfg):
 def build_model(args, ds_cfg):
     n_classes = ds_cfg['n_classes']
     n_speakers = ds_cfg['n_speakers']
+    text_encoder = None
+    if args.unfreeze_text_encoder:
+        text_encoder = UnfrozenTextEncoder(
+            model_name=args.text_model_name,
+            max_length=args.max_text_length,
+        )
+        args.d_text = text_encoder.hidden_size
+
     if args.backbone != 'multimodal_9branch':
         return SingleStreamMoE(
             backbone=args.backbone,
@@ -275,8 +324,9 @@ def build_model(args, ds_cfg):
             top_k=args.top_k,
             context_free_experts=args.context_free_experts,
             separate_stage2=args.separate_stage2,
-            h_scale=args.h_scale,
-            learn_h_scale=args.learn_h_scale,
+            variant=args.variant,
+            dense_single_width=args.dense_single_width if args.dense_single_width_explicit else None,
+            text_encoder=text_encoder,
         )
 
     return TAMEDModel(
@@ -302,6 +352,8 @@ def build_model(args, ds_cfg):
         permute_speakers=args.permute_speakers,
         stage1_bias=args.stage1_bias,
         stage1_summary=args.stage1_summary,
+        stage1_text_summary=args.stage1_text_summary,
+        stage1_av_summary=args.stage1_av_summary,
         norm_policy=args.norm_policy,
         sg_balance=args.sg_balance,
         causal_mask=args.causal_mask,
@@ -313,46 +365,41 @@ def build_model(args, ds_cfg):
         router_summary=args.router_summary,
         expert_summary=args.expert_summary,
         freeze_attn=args.freeze_attn,
-        local_stage1=args.local_stage1,
         context_free_experts=args.context_free_experts,
         separate_stage2=args.separate_stage2,
-        omega_mode=args.omega_mode,
         fusion_bias_mode=args.fusion_bias_mode,
         fusion_summary=args.fusion_summary,
-        h_scale=args.h_scale,
-        learn_h_scale=args.learn_h_scale,
+        branch_gate_bias_mode=args.branch_gate_bias_mode,
+        branch_gate_summary=args.branch_gate_summary,
         dense_single_width=args.dense_single_width,
         dense_two_width=args.dense_two_width,
+        text_encoder=text_encoder,
     )
 
 
 def build_optimizer(model, args):
-    gate_markers = (
-        'conditioner.gate',
-        'conditioner.alpha',
-        'conditioner.gamma',
-        'conditioner.beta',
-        'last_gate.bias_out',
-    )
-    gate_params = []
+    text_enc_params = []
     base_params = []
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
-        if args.gate_lr_mult != 1.0 and any(m in name for m in gate_markers):
-            gate_params.append(param)
+        if name.startswith('text_encoder.'):
+            text_enc_params.append(param)
         else:
             base_params.append(param)
     param_groups = []
     if base_params:
         param_groups.append({'params': base_params, 'lr': args.lr})
-    if gate_params:
-        param_groups.append({'params': gate_params, 'lr': args.lr * args.gate_lr_mult})
+    if text_enc_params:
+        param_groups.append({'params': text_enc_params, 'lr': args.text_encoder_lr})
     return optim.Adam(param_groups, lr=args.lr, weight_decay=args.weight_decay)
 
 
 def load_checkpoint_into_model(model, ckpt_path, freeze_attn, eval_only, device):
-    state = torch.load(ckpt_path, map_location=device)
+    try:
+        state = torch.load(ckpt_path, map_location=device, weights_only=True)
+    except (TypeError, pickle.UnpicklingError):
+        state = torch.load(ckpt_path, map_location=device)
     if isinstance(state, dict) and 'model_state_dict' in state:
         state = state['model_state_dict']
     if freeze_attn and not eval_only:
@@ -387,7 +434,7 @@ def run_epoch(
 
     is_single = args.backbone != 'multimodal_9branch'
     lambda_bal = 0.0 if (args.no_balance or args.variant in ('dense_single', 'dense_two_path')) else args.lambda_bal
-    lambda_vib = 0.0 if (args.no_vib or args.variant in ('lean', 'plain_moe', 'plain_moe_sup', 'dense_single')) else args.lambda_vib
+    lambda_vib = 0.0 if (args.no_vib or args.variant in ('plain_moe', 'plain_moe_sup', 'dense_single')) else args.lambda_vib
     lambda_ortho = 0.0 if (args.no_ortho or args.variant in ('plain_moe', 'plain_moe_sup', 'dense_single')) else args.lambda_ortho
     lambda_dir = 0.0 if (args.no_edl or args.variant == 'plain_moe') else args.lambda_dir
     use_view_losses = (not is_single) and (args.variant != 'plain_moe')
@@ -397,7 +444,11 @@ def run_epoch(
         for batch in dataloader:
             if train:
                 optimizer.zero_grad()
-            textf, visuf, acouf, qmask, umask, label, vids = batch
+            raw_sentences = None
+            if len(batch) == 8:
+                textf, visuf, acouf, qmask, umask, label, vids, raw_sentences = batch
+            else:
+                textf, visuf, acouf, qmask, umask, label, vids = batch
             textf = textf.to(device)
             visuf = visuf.to(device)
             acouf = acouf.to(device)
@@ -412,7 +463,8 @@ def run_epoch(
 
             if is_single:
                 _, log_prob, prob, bal, vib, mi = model(
-                    textf, visuf, acouf, umask, qmask, lengths, bias_spk_idx=bias_spk_idx
+                    textf, visuf, acouf, umask, qmask, lengths,
+                    bias_spk_idx=bias_spk_idx, raw_sentences=raw_sentences,
                 )
                 flat_log_prob = log_prob.reshape(-1, n_classes)
                 flat_label = label.reshape(-1)
@@ -425,7 +477,10 @@ def run_epoch(
                     kl_t, kl_a, kl_v, kl_all,
                     t_u, a_u, v_u, t_alpha, a_alpha, v_alpha,
                     bal, vib, mi,
-                ) = model(textf, visuf, acouf, umask, qmask, lengths, bias_spk_idx=bias_spk_idx)
+                ) = model(
+                    textf, visuf, acouf, umask, qmask, lengths,
+                    bias_spk_idx=bias_spk_idx, raw_sentences=raw_sentences,
+                )
 
                 flat_label = label.reshape(-1)
                 flat_mask = umask.reshape(-1)
@@ -437,12 +492,11 @@ def run_epoch(
                         + loss_ce(a_lp.reshape(-1, n_classes), flat_label, flat_mask)
                         + loss_ce(v_lp.reshape(-1, n_classes), flat_label, flat_mask)
                     )
-                    kl_mode = model.omega_mode
                     kl_target = kl_all.detach().reshape(-1, n_classes)
                     view_kl = (
-                        loss_kl(kl_t.reshape(-1, n_classes), kl_target, flat_mask, t_u.reshape(-1, 1), kl_mode)
-                        + loss_kl(kl_a.reshape(-1, n_classes), kl_target, flat_mask, a_u.reshape(-1, 1), kl_mode)
-                        + loss_kl(kl_v.reshape(-1, n_classes), kl_target, flat_mask, v_u.reshape(-1, 1), kl_mode)
+                        loss_kl(kl_t.reshape(-1, n_classes), kl_target, flat_mask, t_u.reshape(-1, 1))
+                        + loss_kl(kl_a.reshape(-1, n_classes), kl_target, flat_mask, a_u.reshape(-1, 1))
+                        + loss_kl(kl_v.reshape(-1, n_classes), kl_target, flat_mask, v_u.reshape(-1, 1))
                     )
                     loss = loss + args.gamma_1 * view_ce + args.gamma_2 * view_kl
                     if lambda_dir > 0.0:
@@ -515,28 +569,38 @@ def apply_eval_overrides(model, args):
         args.eval_router_summary is not None,
         args.eval_expert_summary is not None,
         args.eval_stage1_summary is not None,
+        args.eval_stage1_text_summary is not None,
+        args.eval_stage1_av_summary is not None,
         args.eval_fusion_summary is not None,
-        args.block_cross_speaker,
-        args.path_mass_mode is not None,
+        args.eval_branch_gate_summary is not None,
     ])
     if has_override:
         model.set_ablation_override(
             stage1_summary=args.eval_stage1_summary,
+            stage1_text_summary=args.eval_stage1_text_summary,
+            stage1_av_summary=args.eval_stage1_av_summary,
             fusion_summary=args.eval_fusion_summary,
+            branch_gate_summary=args.eval_branch_gate_summary,
             router_summary=args.eval_router_summary,
             expert_summary=args.eval_expert_summary,
-            block_cross_speaker=args.block_cross_speaker,
-            path_mass_mode=args.path_mass_mode,
         )
 
 
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', default=str(REPO_ROOT / 'configs' / 'datasets.json'))
-    parser.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED'])
+    parser.add_argument(
+        '--dataset',
+        default='IEMOCAP',
+        choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'EmoryNLP'],
+    )
     parser.add_argument('--meld-split', default='MELD-F', choices=['MELD-F', 'MELD-C', 'MELD-P'])
     parser.add_argument('--test-session', type=int, default=5, choices=[1, 2, 3, 4, 5])
-    parser.add_argument('--feature-set', default='auto', choices=['auto', 'sdt', 'wavlm_clip', 'affectdenseface'])
+    parser.add_argument(
+        '--feature-set',
+        default='auto',
+        choices=['auto', 'wavlm_clip', 'sdt', 'cached', 'affectdenseface', 'roberta'],
+    )
     parser.add_argument('--data-dir', default='data')
     parser.add_argument('--data-path', default=None)
     parser.add_argument('--text-features', default=None)
@@ -545,8 +609,12 @@ def parse_args():
     parser.add_argument('--d-text', type=int, default=None)
     parser.add_argument('--d-audio', type=int, default=None)
     parser.add_argument('--d-visual', type=int, default=None)
-    parser.add_argument('--speaker-noise', type=float, default=0.0)
     parser.add_argument('--valid-ratio', type=float, default=None)
+
+    parser.add_argument('--unfreeze-text-encoder', action='store_true')
+    parser.add_argument('--text-model-name', default='roberta-large')
+    parser.add_argument('--text-encoder-lr', type=float, default=2e-5)
+    parser.add_argument('--max-text-length', type=int, default=128)
 
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--no-cuda', action='store_true')
@@ -557,23 +625,22 @@ def parse_args():
     parser.add_argument('--epochs', type=int, default=None)
     parser.add_argument('--temp', type=float, default=None)
     parser.add_argument('--no-class-weight', action='store_true')
-    parser.add_argument('--gate-lr-mult', type=float, default=1.0)
 
     parser.add_argument(
         '--backbone',
-        default='multimodal_9branch',
-        choices=['multimodal_9branch', 'single_multimodal', 'single_text', 'bigru', 'bigru_skip'],
+        default='auto',
+        choices=['auto', 'multimodal_9branch', 'single_multimodal', 'single_text', 'bigru', 'bigru_skip'],
     )
     parser.add_argument(
         '--variant',
         default='tamed',
-        choices=['tamed', 'lean', 'plain_moe', 'plain_moe_sup', 'dense_single', 'dense_two_path'],
+        choices=['tamed', 'plain_moe', 'plain_moe_sup', 'dense_single', 'dense_two_path'],
     )
     parser.add_argument('--placement', default='gate', choices=['gate', 'input', 'joint', 'onepass'])
     parser.add_argument(
         '--expert-cond',
-        default='additive',
-        choices=['additive', 'dynamic', 'static_gate', 'shortcut', 'rank7', 'parallel', 'film'],
+        default='dynamic',
+        choices=['dynamic', 'additive', 'shortcut', 'rank7', 'parallel', 'film'],
     )
     parser.add_argument('--hidden-dim', type=int, default=None)
     parser.add_argument('--n-heads', type=int, default=None)
@@ -583,21 +650,25 @@ def parse_args():
     parser.add_argument('--zero-diag', action='store_true')
     parser.add_argument('--fixed-bias', action='store_true')
     parser.add_argument('--permute-speakers', action='store_true')
+
+    # K=4 and K=6 added relational-bias pathways (Appendix D.3, Table 8)
     parser.add_argument('--stage1-bias', action='store_true')
     parser.add_argument('--stage1-summary', default='phi', choices=['phi', 'zero'])
+    parser.add_argument('--stage1-text-summary', default=None, choices=['phi', 'zero'])
+    parser.add_argument('--stage1-av-summary', default=None, choices=['phi', 'zero'])
     parser.add_argument('--separate-stage2', action='store_true')
     parser.add_argument('--fusion-bias-mode', default='none', choices=['none', 'phi', 'zero'])
     parser.add_argument('--fusion-summary', default=None, choices=['phi', 'zero', 'drop'])
+    parser.add_argument('--branch-gate-bias-mode', default='none', choices=['none', 'phi', 'zero'])
+    parser.add_argument('--branch-gate-summary', default=None, choices=['phi', 'zero', 'drop'])
+
     parser.add_argument('--causal-mask', action='store_true')
     parser.add_argument('--norm-policy', default='default', choices=['default', 'both_ln', 'neither_ln', 'shared_pre_ln'])
     parser.add_argument('--sg-balance', action='store_true')
     parser.add_argument('--freeze-attn', action='store_true')
-    parser.add_argument('--local-stage1', action='store_true')
     parser.add_argument('--context-free-experts', action='store_true')
-    parser.add_argument('--h-scale', type=float, default=1.0)
-    parser.add_argument('--learn-h-scale', action='store_true')
-    parser.add_argument('--router-summary', default=None, choices=['phi', 'zero', 'drop', 'mean', 'resample'])
-    parser.add_argument('--expert-summary', default=None, choices=['phi', 'zero', 'drop', 'mean', 'resample'])
+    parser.add_argument('--router-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
+    parser.add_argument('--expert-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
     parser.add_argument('--dense-single-width', type=int, default=None)
     parser.add_argument('--dense-two-width', type=int, default=None)
 
@@ -611,33 +682,32 @@ def parse_args():
     parser.add_argument('--edl-kl-weight', type=float, default=1.0)
     parser.add_argument('--evidence-temp', type=float, default=None)
     parser.add_argument('--reliability-floor', type=float, default=None)
-    parser.add_argument('--omega-mode', default=None, choices=['centered', 'uncentered', 'salt', 'uniform', 'permuted'])
     parser.add_argument('--uncentered-evidence', action='store_true')
     parser.add_argument('--bottleneck-bypass', action='store_true')
     parser.add_argument('--no-bottleneck', action='store_true')
     parser.add_argument('--determ-bottleneck', action='store_true')
-    parser.add_argument('--logvar-max', type=float, default=None)
+    parser.add_argument('--logvar-max', type=float, default=10.0)
     parser.add_argument('--no-ortho', action='store_true')
     parser.add_argument('--no-balance', action='store_true')
     parser.add_argument('--no-vib', action='store_true')
     parser.add_argument('--no-edl', action='store_true')
 
-    parser.add_argument('--eval-router-summary', default=None, choices=['phi', 'zero', 'drop', 'mean', 'resample'])
-    parser.add_argument('--eval-expert-summary', default=None, choices=['phi', 'zero', 'drop', 'mean', 'resample'])
+    # Fixed-weight ablation overrides (Section 4.1 & Appendix D.1, D.3)
+    parser.add_argument('--eval-router-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
+    parser.add_argument('--eval-expert-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
     parser.add_argument('--eval-stage1-summary', default=None, choices=['phi', 'zero'])
+    parser.add_argument('--eval-stage1-text-summary', default=None, choices=['phi', 'zero'])
+    parser.add_argument('--eval-stage1-av-summary', default=None, choices=['phi', 'zero'])
     parser.add_argument('--eval-fusion-summary', default=None, choices=['phi', 'zero', 'drop'])
-    parser.add_argument('--block-cross-speaker', action='store_true')
-    parser.add_argument(
-        '--path-mass-mode',
-        default=None,
-        choices=['m_from_phi_q_from_zero', 'q_from_phi_m_from_zero'],
-    )
+    parser.add_argument('--eval-branch-gate-summary', default=None, choices=['phi', 'zero', 'drop'])
 
     parser.add_argument('--output-dir', default='results')
     parser.add_argument('--run-name', default=None)
     parser.add_argument('--save-ckpt', action='store_true')
     parser.add_argument('--load-ckpt', default=None)
     parser.add_argument('--eval-only', action='store_true')
+    parser.add_argument('--eval-valid', action='store_true')
+    parser.add_argument('--track-optimistic-test', action='store_true')
     parser.add_argument('--save-dialogues', action='store_true')
     return parser.parse_args()
 
@@ -649,6 +719,9 @@ def resolve_defaults(args, cfg):
     if feat_set not in ds_cfg['feature_dims']:
         raise ValueError(f'Feature set {feat_set} is not defined for dataset {args.dataset}')
     dims = ds_cfg['feature_dims'][feat_set]
+
+    if args.backbone == 'auto':
+        args.backbone = ds_cfg.get('default_backbone', 'multimodal_9branch')
 
     if args.d_text is None:
         args.d_text = dims['text']
@@ -671,6 +744,7 @@ def resolve_defaults(args, cfg):
             else defaults['single_stream_hidden_dim']
         )
 
+    args.dense_single_width_explicit = args.dense_single_width is not None
     for key in (
         'n_heads',
         'num_experts',
@@ -723,6 +797,8 @@ def main():
     best_epoch = 0
     best_valid_wf1 = -1.0
     best_state = copy.deepcopy(model.state_dict())
+    optimistic_max_test_wf1 = None
+    optimistic_max_test_epoch = None
 
     if not args.eval_only:
         optimizer = build_optimizer(model, args)
@@ -739,6 +815,15 @@ def main():
                 best_valid_wf1 = valid_res['wf1_raw']
                 best_epoch = epoch
                 best_state = copy.deepcopy(model.state_dict())
+            if args.track_optimistic_test:
+                # Diagnostic only (Appendix B.3): never used for checkpoint selection.
+                ep_test = run_epoch(
+                    model, loss_ce, loss_kl, loss_edl, test_loader,
+                    args, n_classes, n_speakers, device, train=False,
+                )
+                if optimistic_max_test_wf1 is None or ep_test['wf1_raw'] > optimistic_max_test_wf1:
+                    optimistic_max_test_wf1 = ep_test['wf1_raw']
+                    optimistic_max_test_epoch = epoch
         model.load_state_dict(best_state)
 
     if args.save_ckpt and not args.eval_only:
@@ -746,6 +831,12 @@ def main():
         torch.save(model.state_dict(), ckpt_path)
 
     apply_eval_overrides(model, args)
+    valid_eval_res = None
+    if args.eval_valid:
+        valid_eval_res = run_epoch(
+            model, loss_ce, loss_kl, loss_edl, valid_loader,
+            args, n_classes, n_speakers, device, train=False, collect_dialogues=args.save_dialogues,
+        )
     test_res = run_epoch(
         model, loss_ce, loss_kl, loss_edl, test_loader,
         args, n_classes, n_speakers, device, train=False, collect_dialogues=args.save_dialogues,
@@ -756,6 +847,10 @@ def main():
         dlg_path = os.path.join(args.output_dir, f'{tag}_dialogues.pk')
         with open(dlg_path, 'wb') as f:
             pickle.dump(test_res['dialogues'], f)
+        if valid_eval_res is not None:
+            val_dlg_path = os.path.join(args.output_dir, f'{tag}_valid_dialogues.pk')
+            with open(val_dlg_path, 'wb') as f:
+                pickle.dump(valid_eval_res['dialogues'], f)
 
     total_params = sum(p.numel() for p in model.parameters())
     trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -774,11 +869,15 @@ def main():
         'seed': args.seed,
         'best_epoch': best_epoch,
         'best_valid_wf1': round(best_valid_wf1, 4) if best_valid_wf1 >= 0 else None,
+        'valid_wf1': valid_eval_res['wf1'] if valid_eval_res is not None else None,
+        'valid_wf1_raw': valid_eval_res['wf1_raw'] if valid_eval_res is not None else None,
         'test_wf1': test_res['wf1'],
         'test_wf1_raw': test_res['wf1_raw'],
         'test_mf1': test_res['mf1'],
         'test_mf1_raw': test_res['mf1_raw'],
         'test_acc': test_res['acc'],
+        'optimistic_max_test_wf1': round(optimistic_max_test_wf1, 4) if optimistic_max_test_wf1 is not None else None,
+        'optimistic_max_test_epoch': optimistic_max_test_epoch,
         'calibration': test_res['calibration'],
         'confusion_matrix': test_res['cm'],
         'total_params': int(total_params),
