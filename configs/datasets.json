@@ -97,6 +97,19 @@
         "roberta": {"text": 1024, "audio": 1, "visual": 1}
       }
     },
+    "DailyDialogActs": {
+      "n_classes": 4,
+      "n_speakers": 2,
+      "batch_size": 16,
+      "epochs": 50,
+      "lr": 1e-4,
+      "temp": 1.0,
+      "class_weight": false,
+      "default_backbone": "dialogue_act_transformer",
+      "default_feature_set": "roberta",
+      "pickle_name": "dailydialog_act_features.pkl",
+      "feature_dims": {"roberta": {"text": 1024, "audio": 1, "visual": 1}}
+    },
     "EmoryNLP": {
       "n_classes": 7,
       "n_speakers": 9,

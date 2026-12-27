@@ -11,6 +11,7 @@ import numpy as np
 import torch
 import torch.optim as optim
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
+from sklearn.linear_model import LogisticRegression
 from torch.utils.data import DataLoader
 from torch.utils.data.sampler import SubsetRandomSampler
 
@@ -27,6 +28,7 @@ from src.data import (
     build_permuted_speaker_indices,
 )
 from src.models import (
+    DialogueActTransformer,
     MaskedEvidentialLoss,
     MaskedKLDivLoss,
     MaskedNLLLoss,
@@ -201,8 +203,8 @@ def build_loaders(args, ds_cfg):
         )
         return train_loader, valid_loader, test_loader
 
-    if args.dataset in ('DailyDialog', 'EmoryNLP'):
-        ds_cls = DailyDialogDataset if args.dataset == 'DailyDialog' else EmoryNLPDataset
+    if args.dataset in ('DailyDialog', 'DailyDialogActs', 'EmoryNLP'):
+        ds_cls = EmoryNLPDataset if args.dataset == 'EmoryNLP' else DailyDialogDataset
         trainset = ds_cls(
             data_path,
             split='train',
@@ -283,6 +285,10 @@ def build_loaders(args, ds_cfg):
 def build_model(args, ds_cfg):
     n_classes = ds_cfg['n_classes']
     n_speakers = ds_cfg['n_speakers']
+    if args.backbone == 'dialogue_act_transformer':
+        return DialogueActTransformer(
+            args.d_text, args.hidden_dim, args.n_heads, n_classes, n_speakers, args.dropout, args.layer_biases,
+        )
     text_encoder = None
     if args.unfreeze_text_encoder:
         text_encoder = UnfrozenTextEncoder(
@@ -360,6 +366,7 @@ def build_model(args, ds_cfg):
         expert_summary=args.expert_summary,
         freeze_attn=args.freeze_attn,
         context_free_experts=args.context_free_experts,
+        same_turn_experts=args.same_turn_experts,
         separate_stage2=args.separate_stage2,
         fusion_bias_mode=args.fusion_bias_mode,
         fusion_summary=args.fusion_summary,
@@ -559,6 +566,9 @@ def run_epoch(
 
 
 def apply_eval_overrides(model, args):
+    if args.eval_layer_biases is not None:
+        model.set_ablation_override(layer_biases=args.eval_layer_biases)
+        return
     has_override = any([
         args.eval_router_summary is not None,
         args.eval_expert_summary is not None,
@@ -580,13 +590,56 @@ def apply_eval_overrides(model, args):
         )
 
 
+@torch.no_grad()
+def score_speaker_probe(model, train_loader, test_loader, device):
+    """Read same-speaker transitions from h_phi, placebo h, and h_0 (Appendix D.1)."""
+    layers = list(model.iter_moe_layers())
+    if not layers:
+        raise ValueError('The speaker probe requires a model with a stage-2 summary')
+
+    def features(loader):
+        rows = {kind: [] for kind in ('phi', 'placebo', 'zero')}
+        labels = []
+        for batch in loader:
+            text, video, audio, speakers, mask = (tensor.to(device) for tensor in batch[:5])
+            lengths = mask.sum(1).long().tolist()
+            model(text, video, audio, mask, speakers, lengths)
+            valid = mask[:, 1:].bool() & mask[:, :-1].bool()
+            ids = speakers.argmax(-1)
+            labels.append((ids[:, 1:] == ids[:, :-1])[valid].cpu().numpy())
+            summaries = {'phi': [], 'placebo': [], 'zero': []}
+            for layer in layers:
+                phi, zero = layer.last_h_phi, layer.last_h_zero
+                summaries['phi'].append(phi[:, 1:][valid])
+                summaries['zero'].append(zero[:, 1:][valid])
+                summaries['placebo'].append(layer._compute_placebo_summary(phi, zero)[:, 1:][valid])
+            for kind, parts in summaries.items():
+                rows[kind].append(torch.cat(parts, dim=-1).cpu().numpy())
+        return {kind: np.concatenate(parts) for kind, parts in rows.items()}, np.concatenate(labels)
+
+    model.eval()
+    model.set_ablation_override(router_summary='placebo')
+    try:
+        train_x, train_y = features(train_loader)
+        test_x, test_y = features(test_loader)
+    finally:
+        model.clear_ablation_override()
+    return {
+        'n_test_transitions': int(len(test_y)),
+        'accuracy_percent': {
+            kind: 100 * LogisticRegression(max_iter=1000).fit(train_x[kind], train_y).score(test_x[kind], test_y)
+            for kind in train_x
+        },
+    }
+
+
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', default=str(REPO_ROOT / 'configs' / 'datasets.json'))
     parser.add_argument(
         '--dataset',
         default='IEMOCAP',
-        choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'EmoryNLP'],
+        choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP'],
     )
     parser.add_argument('--meld-split', choices=['MELD-F', 'MELD-C', 'MELD-P'])
     parser.add_argument('--test-session', type=int, default=5, choices=[1, 2, 3, 4, 5])
@@ -623,7 +676,7 @@ def parse_args():
     parser.add_argument(
         '--backbone',
         default='auto',
-        choices=['auto', 'multimodal_9branch', 'single_multimodal', 'single_text', 'bigru', 'bigru_skip'],
+        choices=['auto', 'multimodal_9branch', 'single_multimodal', 'single_text', 'bigru', 'bigru_skip', 'dialogue_act_transformer'],
     )
     parser.add_argument(
         '--variant',
@@ -660,7 +713,10 @@ def parse_args():
     parser.add_argument('--norm-policy', default='default', choices=['default', 'both_ln', 'neither_ln', 'shared_pre_ln'])
     parser.add_argument('--sg-balance', action='store_true')
     parser.add_argument('--freeze-attn', action='store_true')
-    parser.add_argument('--context-free-experts', action='store_true')
+    expert_context = parser.add_mutually_exclusive_group()
+    expert_context.add_argument('--context-free-experts', action='store_true')
+    expert_context.add_argument('--same-turn-experts', action='store_true')
+    parser.add_argument('--layer-biases', nargs=4, choices=['phi', 'zero'], default=('phi',) * 4)
     parser.add_argument('--router-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
     parser.add_argument('--expert-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
     parser.add_argument('--dense-single-width', type=int, default=None)
@@ -694,6 +750,7 @@ def parse_args():
     parser.add_argument('--eval-stage1-av-summary', default=None, choices=['phi', 'zero'])
     parser.add_argument('--eval-fusion-summary', default=None, choices=['phi', 'zero', 'drop'])
     parser.add_argument('--eval-branch-gate-summary', default=None, choices=['phi', 'zero', 'drop'])
+    parser.add_argument('--eval-layer-biases', nargs=4, choices=['phi', 'zero'])
 
     parser.add_argument('--output-dir', default='results')
     parser.add_argument('--run-name', default=None)
@@ -701,6 +758,8 @@ def parse_args():
     parser.add_argument('--load-ckpt', default=None)
     parser.add_argument('--eval-only', action='store_true')
     parser.add_argument('--eval-valid', action='store_true')
+    parser.add_argument('--speaker-probe', action='store_true', help='Evaluate the placebo speaker-readout diagnostic on a saved checkpoint')
+    parser.add_argument('--valid-only', action='store_true', help='Evaluate validation and skip all test scoring')
     parser.add_argument('--track-optimistic-test', action='store_true')
     parser.add_argument('--save-dialogues', action='store_true')
     return parser.parse_args()
@@ -718,6 +777,10 @@ def resolve_defaults(args, cfg):
 
     if args.backbone == 'auto':
         args.backbone = ds_cfg.get('default_backbone', 'multimodal_9branch')
+    if args.same_turn_experts and args.backbone != 'multimodal_9branch':
+        raise ValueError('--same-turn-experts requires the nine-branch backbone')
+    if args.eval_layer_biases is not None and args.backbone != 'dialogue_act_transformer':
+        raise ValueError('--eval-layer-biases requires the dialogue-act Transformer')
 
     if args.d_text is None:
         args.d_text = dims['text']
@@ -767,6 +830,11 @@ def resolve_defaults(args, cfg):
 
 def main():
     args = parse_args()
+    if args.speaker_probe and (not args.eval_only or args.valid_only or args.unfreeze_text_encoder
+                               or args.bias_mode != 'both' or args.permute_speakers or args.separate_stage2):
+        raise ValueError('--speaker-probe requires fixed-weight evaluation of a shared-summary checkpoint with both biases')
+    if args.valid_only and args.track_optimistic_test:
+        raise ValueError('--valid-only is incompatible with --track-optimistic-test')
     if args.eval_only and not args.load_ckpt:
         raise ValueError('--eval-only requires --load-ckpt')
     if args.freeze_attn and not args.load_ckpt:
@@ -783,6 +851,10 @@ def main():
 
     if args.load_ckpt:
         load_checkpoint_into_model(model, args.load_ckpt, args.freeze_attn, args.eval_only, device)
+
+    if args.speaker_probe:
+        print(json.dumps(score_speaker_probe(model, train_loader, test_loader, device), indent=2))
+        return
 
     use_class_weights = ds_cfg.get('class_weight', False) and not args.no_class_weight
     ce_weight = None
@@ -839,21 +911,24 @@ def main():
 
     apply_eval_overrides(model, args)
     valid_eval_res = None
-    if args.eval_valid:
+    if args.eval_valid or args.valid_only:
         valid_eval_res = run_epoch(
             model, loss_ce, loss_kl, loss_edl, valid_loader,
             args, n_classes, n_speakers, device, train=False, collect_dialogues=args.save_dialogues,
         )
-    test_res = run_epoch(
-        model, loss_ce, loss_kl, loss_edl, test_loader,
-        args, n_classes, n_speakers, device, train=False, collect_dialogues=args.save_dialogues,
-    )
+    test_res = {}
+    if not args.valid_only:
+        test_res = run_epoch(
+            model, loss_ce, loss_kl, loss_edl, test_loader,
+            args, n_classes, n_speakers, device, train=False, collect_dialogues=args.save_dialogues,
+        )
     model.clear_ablation_override()
 
     if args.save_dialogues:
-        dlg_path = os.path.join(args.output_dir, f'{tag}_dialogues.pk')
-        with open(dlg_path, 'wb') as f:
-            pickle.dump(test_res['dialogues'], f)
+        if test_res:
+            dlg_path = os.path.join(args.output_dir, f'{tag}_dialogues.pk')
+            with open(dlg_path, 'wb') as f:
+                pickle.dump(test_res['dialogues'], f)
         if valid_eval_res is not None:
             val_dlg_path = os.path.join(args.output_dir, f'{tag}_valid_dialogues.pk')
             with open(val_dlg_path, 'wb') as f:
@@ -878,29 +953,23 @@ def main():
         'best_valid_wf1': round(best_valid_wf1, 4) if best_valid_wf1 >= 0 else None,
         'valid_wf1': valid_eval_res['wf1'] if valid_eval_res is not None else None,
         'valid_wf1_raw': valid_eval_res['wf1_raw'] if valid_eval_res is not None else None,
-        'test_wf1': test_res['wf1'],
-        'test_wf1_raw': test_res['wf1_raw'],
-        'test_mf1': test_res['mf1'],
-        'test_mf1_raw': test_res['mf1_raw'],
-        'test_acc': test_res['acc'],
+        'test_wf1': test_res.get('wf1'),
+        'test_wf1_raw': test_res.get('wf1_raw'),
+        'test_mf1': test_res.get('mf1'),
+        'test_mf1_raw': test_res.get('mf1_raw'),
+        'test_acc': test_res.get('acc'),
         'optimistic_max_test_wf1': round(optimistic_max_test_wf1, 4) if optimistic_max_test_wf1 is not None else None,
         'optimistic_max_test_epoch': optimistic_max_test_epoch,
-        'calibration': test_res['calibration'],
-        'confusion_matrix': test_res['cm'],
+        'calibration': test_res.get('calibration'),
+        'confusion_matrix': test_res.get('cm'),
         'total_params': int(total_params),
         'trainable_params': int(trainable_params),
     }
     summary_path = os.path.join(args.output_dir, f'{tag}.json')
     with open(summary_path, 'w', encoding='utf-8') as f:
         json.dump(summary, f, indent=2)
-    print(json.dumps({
-        'run': tag,
-        'best_epoch': best_epoch,
-        'test_wf1': test_res['wf1'],
-        'test_mf1': test_res['mf1'],
-        'test_acc': test_res['acc'],
-        'total_params': int(total_params),
-    }))
+    score_keys = ('valid_wf1',) if args.valid_only else ('test_wf1', 'test_mf1', 'test_acc')
+    print(json.dumps({key: summary[key] for key in ('run', 'best_epoch', *score_keys, 'total_params')}))
 
 
 if __name__ == '__main__':

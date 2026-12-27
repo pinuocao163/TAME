@@ -20,6 +20,7 @@ from src.metrics import (
     _wf1_from_stats,
     align_dialogue_records,
     bonferroni_alpha,
+    check_calibration_protocol,
     compare_redundancy_estimators_bootstrap,
     crossed_bootstrap_ci,
     crossed_contrast_bootstrap_ci,
@@ -28,20 +29,23 @@ from src.metrics import (
     evaluate_check_suite,
     evaluate_kpath_calibration,
     evaluate_offset_sources,
+    evaluate_protocol_uncertainty,
     evaluate_ranking_pairs,
     evaluate_recovery_suite,
     evaluate_single_seed_calibration,
     evaluate_subset_contrasts,
     evaluate_validation_frozen_protocol,
+    filter_dialogue_subset,
     inverse_variance_pool,
     load_arm_records,
     non_inferiority_test,
     paired_contrast_bootstrap_ci,
     paired_dialogue_bootstrap_ci,
+    select_removal_set,
     summarize_protocol_budget,
     tost_equivalence_test,
 )
-from src.models import SingleStreamMoE, TAMEDModel
+from src.models import DialogueActTransformer, SingleStreamMoE, TAMEDModel
 
 
 def load_dialogue_file(path):
@@ -49,7 +53,11 @@ def load_dialogue_file(path):
         return pickle.load(f)
 
 
-def export_confusion_matrices(dialogue_paths, n_classes, out_dir):
+def export_confusion_matrices(dialogue_paths, n_classes, out_dir, seeds=None):
+    if seeds is None:
+        seeds = range(len(dialogue_paths))
+    if len(seeds) != len(dialogue_paths) or len(set(seeds)) != len(seeds):
+        raise ValueError('Provide one unique seed per dialogue file, in the same order')
     os.makedirs(out_dir, exist_ok=True)
     seed_cms = {}
     subset_counts = {
@@ -61,28 +69,38 @@ def export_confusion_matrices(dialogue_paths, n_classes, out_dir):
         'emotion_stable': 0,
     }
 
-    for s_idx, path in enumerate(dialogue_paths):
-        records = load_dialogue_file(path)
-        per_dlg = {}
-        for rec in records:
-            cm = np.zeros((n_classes, n_classes), dtype=int)
-            y = rec['labels']
-            p = rec['preds']
-            spk = rec['speakers']
-            for yt, yp in zip(y, p):
-                if 0 <= yt < n_classes and 0 <= yp < n_classes:
-                    cm[yt, yp] += 1
-            per_dlg[str(rec['id'])] = cm.tolist()
+    subsets = ('speaker_switch', 'speaker_same', 'emotion_shift', 'emotion_stable')
 
+    def confusion(rec):
+        y, p = rec['labels'], rec['preds']
+        if len(y) != len(p) or any(not 0 <= c < n_classes for c in [*y, *p]):
+            raise ValueError(f"Invalid labels or predictions for dialogue {rec['id']!r}")
+        cm = np.zeros((n_classes, n_classes), dtype=int)
+        np.add.at(cm, (np.asarray(y, dtype=int), np.asarray(p, dtype=int)), 1)
+        return cm
+
+    for s_idx, (seed, path) in enumerate(zip(seeds, dialogue_paths)):
+        records = load_dialogue_file(path)
+        per_dlg, per_dlg_subsets = {}, {}
+        for rec in records:
+            key = str(rec['id'])
+            if key in per_dlg or len(rec['speakers']) != len(rec['labels']):
+                raise ValueError(f'Duplicate ID or misaligned speaker sequence: {key!r}')
+            per_dlg[key] = confusion(rec).tolist()
+            per_dlg_subsets[key] = {}
             if s_idx == 0:
                 subset_counts['total_dialogues'] += 1
-                subset_counts['total_turns'] += len(y)
-                for i in range(1, len(y)):
-                    sw = spk[i] != spk[i - 1]
-                    sh = y[i] != y[i - 1]
-                    subset_counts['speaker_switch' if sw else 'speaker_same'] += 1
-                    subset_counts['emotion_shift' if sh else 'emotion_stable'] += 1
-        seed_cms[str(s_idx)] = {'source': os.path.basename(path), 'confusion_matrices': per_dlg}
+                subset_counts['total_turns'] += len(rec['labels'])
+        for subset in subsets:
+            for rec in filter_dialogue_subset(records, subset):
+                cm = confusion(rec)
+                per_dlg_subsets[str(rec['id'])][subset] = cm.tolist()
+                if s_idx == 0:
+                    subset_counts[subset] += int(cm.sum())
+        seed_cms[str(seed)] = {
+            'source': os.path.basename(path), 'confusion_matrices': per_dlg,
+            'subset_confusion_matrices': per_dlg_subsets,
+        }
 
     cm_payload = {'n_classes': n_classes, 'seeds': seed_cms}
     with open(os.path.join(out_dir, 'confusion_matrices.json'), 'w', encoding='utf-8') as f:
@@ -166,8 +184,20 @@ def cmd_recovery_accounts(args):
                 probe_threshold=args.probe_threshold,
                 borderline_band=(args.borderline_low, args.borderline_high),
                 n_seeds=cfg.get('n_seeds', 5),
+                decision_threshold=args.threshold,
             )
         result['kpath'] = kp_out
+        grouped = {}
+        for name, estimates in kp_out.items():
+            encoder = kp_data[name].get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen')
+            policies = grouped.setdefault(encoder, {})
+            for policy, row in estimates['decision_comparison'].items():
+                totals = policies.setdefault(policy, dict.fromkeys(row, 0))
+                for key in ('training_runs', 'wrong', 'pathways', 'calibrated_pathways'):
+                    totals[key] += row[key]
+                errors = [value for value in (totals['max_error'], row['max_error']) if value is not None]
+                totals['max_error'] = max(errors) if totals['calibrated_pathways'] else None
+        result['table9c_decision_comparison'] = grouped
         result['kpath_budget'] = summarize_protocol_budget(list(kp_out.values()), min_k=3)
         result['ranking_pairs'] = evaluate_ranking_pairs(kp_data)
         accepted_kp = {name: kp_data[name] for name, res in kp_out.items() if res['protocol']['accepted']}
@@ -233,6 +263,21 @@ def cmd_structural_check(args):
     feat_set = ds_cfg['default_feature_set'] if args.feature_set == 'auto' else args.feature_set
     dims = ds_cfg['feature_dims'][feat_set]
     backbone = ds_cfg.get('default_backbone', 'multimodal_9branch') if args.backbone == 'auto' else args.backbone
+
+    if backbone == 'dialogue_act_transformer':
+        if args.removal_kind != 'bias':
+            raise ValueError('The dialogue-act Transformer supports attention-bias removal')
+
+        def build_act(removed):
+            return DialogueActTransformer(
+                dims['text'], defaults['single_stream_hidden_dim'], defaults['n_heads'],
+                ds_cfg['n_classes'], ds_cfg['n_speakers'], defaults['dropout'],
+                ['zero' if i in removed else 'phi' for i in range(1, 5)],
+            )
+
+        removals = {f'layer_{i}': build_act({i}) for i in range(1, 5)}
+        removals['all'] = build_act({1, 2, 3, 4})
+        return inspect_structural_check(build_act(set()), retrained_models=removals)
 
     def _build(**overrides):
         placement = overrides.get('placement', args.placement)
@@ -329,6 +374,36 @@ def cmd_val_frozen_protocol(args):
         payload = json.load(f)
 
     def _run_one(item):
+        if 'J' in item:
+            names = item['F_singles']
+            arms = {'J': item['J'], 'F_all': item['F_all'], 'T_all': item['T_all']}
+            for key in names:
+                arms[f'F:{key}'] = item['F_singles'][key]
+                arms[f'T:{key}'] = item['T_singles'][key]
+            scores, seeds = {}, None
+            for arm, paths in arms.items():
+                paths = [paths] if isinstance(paths, str) else paths
+                paired = {}
+                for path in paths:
+                    with open(path, encoding='utf-8') as stream:
+                        run = json.load(stream)
+                    if run['seed'] in paired or any(run.get(f'{split}_wf1_raw') is None for split in ('valid', 'test')):
+                        raise ValueError(f'Arm {arm!r} needs unique seeds with both validation and test scores')
+                    paired[run['seed']] = run
+                if not paired or (seeds is not None and paired.keys() != seeds):
+                    raise ValueError(f'Arm {arm!r} needs the same seeds as the intact arm')
+                seeds = paired.keys()
+                scores[arm] = {split: float(np.mean([run[f'{split}_wf1_raw'] for run in paired.values()]))
+                               for split in ('valid', 'test')}
+            item = {
+                **item, 'n_seeds': len(seeds),
+                'val_Rel_singles': {k: scores['J']['valid'] - scores[f'F:{k}']['valid'] for k in names},
+                'val_Rec_singles': {k: scores[f'T:{k}']['valid'] - scores[f'F:{k}']['valid'] for k in names},
+                'val_Rec_all': scores['T_all']['valid'] - scores['F_all']['valid'],
+                'test_Rel_singles': {k: scores['J']['test'] - scores[f'F:{k}']['test'] for k in names},
+                'test_Nec_singles': {k: scores['J']['test'] - scores[f'T:{k}']['test'] for k in names},
+                'test_Rec_all': scores['T_all']['test'] - scores['F_all']['test'],
+            }
         return evaluate_validation_frozen_protocol(
             item['val_Rel_singles'],
             item['val_Rec_all'],
@@ -346,7 +421,7 @@ def cmd_val_frozen_protocol(args):
 
     if isinstance(payload, list):
         return {item.get('name', str(i)): _run_one(item) for i, item in enumerate(payload)}
-    if 'val_Rel_singles' in payload:
+    if 'val_Rel_singles' in payload or 'J' in payload:
         return _run_one(payload)
     return {name: _run_one(item) for name, item in payload.items()}
 
@@ -369,6 +444,86 @@ def cmd_protocol_check(args):
     return {'table9a_check': check_res, 'table9b_offset_sources': offset_res}
 
 
+def cmd_protocol_bootstrap(args):
+    with open(args.dialogue_arms_json, encoding='utf-8') as stream:
+        specs = json.load(stream)
+    for setting in specs.values():
+        for key in ('J', 'F_all', 'T_all'):
+            setting[key] = load_arm_records(setting[key])
+        for key in ('F_singles', 'T_singles'):
+            setting[key] = {pathway: load_arm_records(paths) for pathway, paths in setting[key].items()}
+    return evaluate_protocol_uncertainty(specs, n_draws=args.draws, seed=args.seed)
+
+
+def cmd_design_summary(args):
+    with open(args.input_json, encoding='utf-8') as stream:
+        data = json.load(stream)
+    with open(args.kpath_json, encoding='utf-8') as stream:
+        kpath = json.load(stream)
+    designs, joint_rows = {}, {}
+    for name, published in data['table10_designs'].items():
+        arm = kpath[name]
+        nec = {key: arm['J'] - score for key, score in arm['T_singles'].items()}
+        rel = {key: arm['J'] - score for key, score in arm['F_singles'].items()}
+        offset = arm['T_all'] - arm['F_all']
+        plan = check_calibration_protocol(rel, offset, rec_singles={key: rel[key] - nec[key] for key in rel},
+                                          n_seeds=arm['n_seeds'])
+        pairs = {frozenset(pair.split('+')): row for pair, row in data['table11_joint_removals'].get(name, {}).items()}
+        recovered = set(plan['retrain_individually'])
+        protocol_cost = {key: nec[key] if key in recovered else rel[key] - offset for key in rel}
+        full, full_steps = select_removal_set(nec, lambda pair: pairs[pair]['Nec'], skip_by_single_sum=True)
+        decisions, protocol_steps = select_removal_set(
+            protocol_cost, lambda pair: pairs[pair]['Rel'] - offset if plan['accepted'] else pairs[pair]['Nec'],
+            skip_by_single_sum=not plan['accepted'],
+        )
+        n_seeds = arm['n_seeds']
+        full_joint_fits = sum(len(step['candidate']) > 1 and 'reason' not in step for step in full_steps)
+        protocol_joint_fits = sum(len(step['candidate']) > 1 and 'reason' not in step for step in protocol_steps)
+        if plan['accepted']:
+            protocol_joint_fits = int(bool(set(decisions) - recovered) or len(decisions) > 1)
+        full_runs = (len(nec) + full_joint_fits) * n_seeds
+        protocol_runs = plan['protocol_runs'] + protocol_joint_fits * n_seeds
+        skip_control = abs(plan['rec_probe'] - 0.20) > 0.08 + 1e-12
+        designs[name] = {
+            'full_dropped': full, 'protocol_dropped': decisions,
+            'matches_published_designs': full == [published['full_drop']] and decisions == [published['protocol_drop']],
+            'full_runs_through_final_design': full_runs,
+            'protocol_runs_through_final_design': protocol_runs,
+            'probe_first_runs_through_final_design': protocol_runs - n_seeds if skip_control else protocol_runs,
+            'matches_published_runs': full_runs == published['full_runs'] and protocol_runs == published['protocol_runs'],
+        }
+        if pairs:
+            joint_rows[name] = {
+                '+'.join(key for key in nec if key in pair): {
+                    **row, 'Nec_hat': row['Rel'] - offset, 'O': row['Nec'] - sum(nec[key] for key in pair),
+                }
+                for pair, row in pairs.items()
+            }
+
+    acts = data['table12_dialogue_acts']
+    rel, nec = acts['Rel_singles'], acts['Nec_singles']
+    offset = acts['Rel_all'] - acts['Nec_all']
+    act_plan = check_calibration_protocol(rel, offset, rec_singles={key: rel[key] - nec[key] for key in rel},
+                                          n_seeds=acts['n_seeds'])
+    table12 = {}
+    for key, reliance in rel.items():
+        cost = nec[key] if key in act_plan['retrain_individually'] else reliance - offset
+        table12[key] = {'Nec': nec[key], 'Nec_hat': reliance - offset, 'keep': cost >= 0.15 - 1e-12}
+    pair_errors = [abs(row['Nec_hat'] - row['Nec']) for rows in joint_rows.values() for row in rows.values()]
+    return {
+        'table10_designs': designs,
+        'table10_totals': {key: sum(row[key] for row in designs.values()) for key in (
+            'full_runs_through_final_design', 'protocol_runs_through_final_design', 'probe_first_runs_through_final_design',
+        )},
+        'table11_joint_removals': joint_rows,
+        'table11_k4_pair_mae': float(np.mean([abs(row['Nec_hat'] - row['Nec']) for name, rows in joint_rows.items()
+                                              if len(kpath[name]['F_singles']) == 4 for row in rows.values()])),
+        'joint_removal_mae_including_k6': float(np.mean(pair_errors)),
+        'table12_dialogue_acts': {'protocol': act_plan, 'pathways': table12},
+        'validation_locked_reported': data['validation_locked'],
+    }
+
+
 def cmd_single_seed(args):
     with open(args.input_json, 'r', encoding='utf-8') as f:
         data = json.load(f)
@@ -381,11 +536,6 @@ def cmd_subsets(args):
     with open(args.weights_json, 'r', encoding='utf-8') as f:
         weights = {k: float(v) for k, v in json.load(f).items()}
     records_by_arm = {k: load_arm_records(paths) for k, paths in arm_paths.items()}
-    first_arm = next(iter(records_by_arm.values()))
-    if first_arm and first_arm[0] and 'labels' not in first_arm[0][0]:
-        raise ValueError(
-            'Subset contrasts require turn-level dialogue pickles (*_dialogues.pk) with labels and speakers.'
-        )
     return evaluate_subset_contrasts(
         records_by_arm,
         weights,
@@ -502,6 +652,7 @@ def parse_args():
 
     p_exp = sub.add_parser('export')
     p_exp.add_argument('--dialogues', nargs='+', required=True)
+    p_exp.add_argument('--seeds', nargs='+', type=int, help='Actual run seeds in dialogue file order')
     p_exp.add_argument('--n-classes', type=int, required=True)
     p_exp.add_argument('--out-dir', required=True)
 
@@ -549,7 +700,7 @@ def parse_args():
 
     p_str = sub.add_parser('structural-check')
     p_str.add_argument('--config', default=str(REPO_ROOT / 'configs' / 'datasets.json'))
-    p_str.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'EmoryNLP'])
+    p_str.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP'])
     p_str.add_argument('--feature-set', default='auto', choices=['auto', 'wavlm_clip', 'sdt', 'cached', 'affectdenseface', 'roberta'])
     p_str.add_argument('--backbone', default='auto')
     p_str.add_argument('--variant', default='tamed')
@@ -574,6 +725,15 @@ def parse_args():
     p_chk.add_argument('--probe-thresholds', nargs='+', type=float, default=[0.06, 0.07, 0.08, 0.10])
     p_chk.add_argument('--borderline-low', type=float, default=0.10)
     p_chk.add_argument('--borderline-high', type=float, default=0.20)
+
+    p_protocol_boot = sub.add_parser('protocol-bootstrap')
+    p_protocol_boot.add_argument('--dialogue-arms-json', required=True)
+    p_protocol_boot.add_argument('--draws', type=int, default=10000)
+    p_protocol_boot.add_argument('--seed', type=int, default=42)
+
+    p_design = sub.add_parser('design-summary')
+    p_design.add_argument('--input-json', default=str(REPO_ROOT / 'results' / 'table10_table12_designs.json'))
+    p_design.add_argument('--kpath-json', default=str(REPO_ROOT / 'results' / 'table8_kpath_summary.json'))
 
     p_ss = sub.add_parser('single-seed')
     p_ss.add_argument('--input-json', required=True)
@@ -615,7 +775,7 @@ def parse_args():
 def main():
     args = parse_args()
     handlers = {
-        'export': lambda a: export_confusion_matrices(a.dialogues, a.n_classes, a.out_dir),
+        'export': lambda a: export_confusion_matrices(a.dialogues, a.n_classes, a.out_dir, a.seeds),
         'compare': cmd_compare,
         'compare-contrast': cmd_compare_contrast,
         'recovery-accounts': cmd_recovery_accounts,
@@ -624,6 +784,8 @@ def main():
         'structural-check': cmd_structural_check,
         'val-frozen-protocol': cmd_val_frozen_protocol,
         'protocol-check': cmd_protocol_check,
+        'protocol-bootstrap': cmd_protocol_bootstrap,
+        'design-summary': cmd_design_summary,
         'single-seed': cmd_single_seed,
         'subsets': cmd_subsets,
         'loo': cmd_loo,

@@ -835,7 +835,9 @@ class CrossModalAttention(nn.Module):
     def set_stage1_override(self, stage1_summary=None):
         self._override_stage1_summary = stage1_summary
 
-    def forward(self, key, value, query, mask=None, spk_idx=None, bias_spk_idx=None):
+    def forward(self, key, value, query, mask=None, spk_idx=None, bias_spk_idx=None, same_turn=False):
+        if same_turn:
+            return self.linear(self.linear_v(value))
         batch_size = key.size(0)
         seq_len = key.size(1)
         dim_per_head = self.dim_per_head
@@ -901,6 +903,7 @@ class MoEEncoderLayer(nn.Module):
         stage1_bias = moe_kwargs.pop('stage1_bias', False)
         stage1_summary = moe_kwargs.pop('stage1_summary', 'phi')
         self.context_free_experts = moe_kwargs.pop('context_free_experts', False)
+        self.same_turn_experts = moe_kwargs.pop('same_turn_experts', False)
         self.self_attn = CrossModalAttention(
             heads,
             d_model,
@@ -926,6 +929,9 @@ class MoEEncoderLayer(nn.Module):
         )
         out = self.dropout(context) + inputs_b
         expert_x = inputs_b if self.context_free_experts else None
+        if self.same_turn_experts:
+            local = self.self_attn(inputs_a, inputs_a, inputs_b, same_turn=True)
+            expert_x = inputs_b + self.dropout(local)
         return self.moe_layer(out, spk_idx, valid_mask, bias_spk_idx=bias_spk_idx, expert_x=expert_x)
 
 
@@ -1184,6 +1190,7 @@ class TAMEDModel(nn.Module):
         expert_summary=None,
         freeze_attn=False,
         context_free_experts=False,
+        same_turn_experts=False,
         separate_stage2=False,
         fusion_bias_mode='none',
         fusion_summary=None,
@@ -1224,6 +1231,7 @@ class TAMEDModel(nn.Module):
             sg_balance=sg_balance,
             causal_mask=causal_mask,
             context_free_experts=context_free_experts,
+            same_turn_experts=same_turn_experts,
             separate_stage2=separate_stage2,
             logvar_max=logvar_max,
             determ_bottleneck=determ_bottleneck,
@@ -1455,6 +1463,46 @@ class TAMEDModel(nn.Module):
         )
 
 
+class DialogueActTransformer(nn.Module):
+    """Appendix D.4 dense encoder with independently removable attention biases."""
+
+    def __init__(self, d_text, d_model, heads, n_classes, n_speakers, dropout, bias_modes):
+        super().__init__()
+        self.in_proj = nn.Linear(d_text, d_model)
+        self.speakers = nn.Embedding(n_speakers + 1, d_model, padding_idx=n_speakers)
+        self.positions = PositionalEncoding(d_model)
+        self.stages = nn.ModuleList([
+            CrossModalAttention(heads, d_model, stage1_bias=True, stage1_summary=mode)
+            for mode in bias_modes
+        ])
+        self.norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in bias_modes])
+        self.ffns = nn.ModuleList([PositionwiseFeedForward(d_model, d_model, dropout) for _ in bias_modes])
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(d_model, n_classes)
+
+    def iter_moe_layers(self):
+        return iter(())
+
+    def set_ablation_override(self, layer_biases=None, **kwargs):
+        for layer, mode in zip(self.stages, layer_biases or (None,) * len(self.stages)):
+            layer.set_stage1_override(mode)
+
+    def clear_ablation_override(self):
+        self.set_ablation_override()
+
+    def forward(self, textf, visuf, acouf, u_mask, qmask, dia_len, bias_spk_idx=None, raw_sentences=None):
+        padding = u_mask.eq(0)
+        speaker_ids = qmask.argmax(dim=-1).masked_fill(padding, self.speakers.padding_idx)
+        x = self.positions(self.in_proj(textf.transpose(0, 1)), self.speakers(speaker_ids))
+        for layer, norm, ffn in zip(self.stages, self.norms, self.ffns):
+            q = norm(x)
+            x = x + self.dropout(layer(q, q, q, mask=padding.unsqueeze(1), spk_idx=speaker_ids))
+            x = ffn(x)
+        logits = self.classifier(x)
+        zero = logits.new_zeros(())
+        return logits, F.log_softmax(logits, dim=-1), logits.softmax(dim=-1), zero, zero, zero
+
+
 class SingleStreamMoE(nn.Module):
     """Single-stream Transformer / BiGRU / sparse top-2 MoE and matched dense head (Section 3.1 & Appendix C.3)."""
 
@@ -1500,8 +1548,14 @@ class SingleStreamMoE(nn.Module):
         self.text_encoder = text_encoder
 
         self.speaker_embeddings = nn.Embedding(n_speakers + 1, hidden_dim, padding_idx=n_speakers)
-        in_dim = d_text if backbone == 'single_text' else (d_text + d_visual + d_audio)
-        self.in_proj = nn.Linear(in_dim, hidden_dim)
+        if backbone == 'single_text':
+            self.in_proj = nn.Linear(d_text, hidden_dim)
+        else:
+            width, remainder = divmod(hidden_dim, 3)
+            self.in_proj = nn.ModuleList([
+                nn.Linear(raw_dim, width + int(i < remainder))
+                for i, raw_dim in enumerate((d_text, d_audio, d_visual))
+            ])
         self.pos_emb = PositionalEncoding(hidden_dim)
 
         if backbone in ('bigru', 'bigru_skip'):
@@ -1612,8 +1666,11 @@ class SingleStreamMoE(nn.Module):
             spk_idx[i, length:] = self.n_speakers
         spk_emb = self.speaker_embeddings(spk_idx)
 
-        raw = textf if self.backbone == 'single_text' else torch.cat([textf, visuf, acouf], dim=-1)
-        u = self.pos_emb(self.in_proj(raw), spk_emb)
+        if self.backbone == 'single_text':
+            projected = self.in_proj(textf)
+        else:
+            projected = torch.cat([layer(features) for layer, features in zip(self.in_proj, (textf, acouf, visuf))], dim=-1)
+        u = self.pos_emb(projected, spk_emb)
         if self.stage1_gru is not None:
             packed = nn.utils.rnn.pack_padded_sequence(u, dia_len, batch_first=True, enforce_sorted=False)
             encoded, _ = self.stage1_gru(packed)

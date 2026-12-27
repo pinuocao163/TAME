@@ -3,7 +3,7 @@
 Implements the three Qwen2.5-Omni-7B protocols described in Appendix B.1 & C.3:
   1. `extract`: average final Thinker states (layer 28) from turn prompts with transcript, audio,
      and 1 fps video.
-  2. `frozen-head`: train 8 ungrouped experts (~1.62M head parameters) or a matched-budget dense
+  2. `frozen-head`: train 8 ungrouped experts or a matched-budget dense
      FFN head (w = round((B - 3d)/(2d + 1))) on frozen Thinker features (5 seeds).
   3. `lora`: adapt Q, K, V, O with LoRA (rank 16, scale 32, dropout 0.05, AdamW lr=1e-4, 5% warmup,
      cosine decay, batch 8, 3 epochs) for GATE / INPUT / matched dense head, or evaluate greedy
@@ -73,12 +73,7 @@ def build_omni_head(
     dropout=0.5,
     expert_width=None,
 ):
-    """Construct frozen-feature 8-expert ungrouped head (~1.62M params) or matched dense FFN head."""
-    if expert_width is None:
-        d = hidden_dim
-        common = (d_in + 1) * d + (n_speakers + 1) * d + 7 * (d + 1) * d + 2 + (d + 1) * n_classes
-        base_bank = num_experts * (4 * d + 1)
-        expert_width = max(1, round((1_620_000 - common - base_bank) / (num_experts * (2 * d + 1))))
+    """Construct the ungrouped expert head or the matched dense FFN head."""
     return SingleStreamMoE(
         backbone='single_text',
         d_text=d_in,

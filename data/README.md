@@ -10,6 +10,7 @@ Raw datasets and pre-extracted feature binaries are not bundled in this reposito
 | MELD | `data/meld_multimodal_features.pkl` | `wavlm_clip` (`1024/1024/768`), `cached` / `sdt` (`1024/300/342`) |
 | M3ED | `data/m3ed_multimodal_features.pkl` | `wavlm_clip` (`768/1024/768`), `affectdenseface` (`768/1024/342`) |
 | DailyDialog | `data/dailydialog_features.pkl` | `roberta` (`1024`, text-only) |
+| DailyDialog dialogue acts | `data/dailydialog_act_features.pkl` | `roberta` (`1024`, text-only) |
 | EmoryNLP | `data/emorynlp_features.pkl` | `roberta` (`1024`, text-only) |
 
 ## Obtaining Datasets and Features
@@ -26,6 +27,7 @@ Raw datasets and pre-extracted feature binaries are not bundled in this reposito
   MELD-F and MELD-C require the fixed `valid_vid` list. MELD-P repartitions the pooled train and validation dialogues, so an older tuple can be used if its training partition contains the entire non-test pool. RoBERTa-Large is tuned separately for each fold and seed. Pass each run its own text features via `--text-features`, and optionally `--audio-features` and `--visual-features`. Each file contains a PyTorch `.pt` dictionary keyed by dialogue ID. With `--unfreeze-text-encoder`, raw utterances from `video_sentence` are encoded during training.
 - **M3ED**: Dictionary produced by `scripts/prepare_m3ed.py` with dialogue-keyed `text`, `audio`, `visual`, `speakers`, `labels`, `series`, and optional raw `sentences`, plus the split lists. The script accepts feature `.pt` dictionaries or directories of per-utterance `.npy` files.
 - **DailyDialog / EmoryNLP**: Dictionary with keys `text`, `speakers`, `labels`, `train_ids`, `valid_ids`, `test_ids` (and optional `sentences`).
+- **DailyDialog dialogue acts**: Use the same dialogue-keyed feature format and official split. Put zero-based dialogue-act labels (`0` through `3`) in `labels`. The runner uses the DailyDialog batch size, learning rate and epoch count as defaults because Appendix D.4 does not list separate optimization settings.
 
 ## Feature Extraction Specifications
 

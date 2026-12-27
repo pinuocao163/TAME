@@ -1,5 +1,5 @@
 {
-  "description": "Schema for subset counts exported by scripts/evaluate.py (Appendix B.1 & C.3)",
+  "description": "Aggregate subset support from the first seed file. For subset W-F1 and intervals use per-dialogue subset_confusion_matrices in confusion_matrices.json.",
   "subset_counts": {
     "total_dialogues": 0,
     "total_turns": 0,

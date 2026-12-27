@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from itertools import combinations
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,6 +49,8 @@ def build_base_cmd(args, seed, run_name, extra=None, dataset=None, feature_set=N
             cmd.extend([f'--{modality}-features', template.format(**fields)])
     if args.no_cuda:
         cmd.append('--no-cuda')
+    if args.eval_valid:
+        cmd.append('--eval-valid')
     cmd.extend(extra)
     return cmd
 
@@ -79,14 +82,15 @@ def suite_rq1(args, seeds):
                     '--placement', place, '--expert-cond', cond, '--bias-mode', bmode,
                 ]))
 
-        # Experts reading single-utterance states only (Table 1 bottom & Table 5)
-        for place in ('input', 'joint', 'gate'):
-            cond = 'additive' if place == 'gate' else 'dynamic'
-            for bmode in ('none', 'both'):
-                tag = f'rq1_ctxfree_{args.dataset}_{place}_{bmode}_s{seed}'
-                cmds.append(build_base_cmd(args, seed, tag, [
-                    '--context-free-experts', '--placement', place, '--expert-cond', cond, '--bias-mode', bmode,
-                ]))
+        # Both single-utterance controls retain the full-dialogue router and summary.
+        for control, flag in (('ctxfree', '--context-free-experts'), ('same_turn', '--same-turn-experts')):
+            for place in ('input', 'joint', 'gate'):
+                cond = 'additive' if place == 'gate' else 'dynamic'
+                for bmode in ('none', 'both'):
+                    tag = f'rq1_{control}_{args.dataset}_{place}_{bmode}_s{seed}'
+                    cmds.append(build_base_cmd(args, seed, tag, [
+                        flag, '--placement', place, '--expert-cond', cond, '--bias-mode', bmode,
+                    ]))
 
         # Stop-gradient load-balancing control & speaker permutation (Appendix C.2)
         for bmode in ('none', 'both'):
@@ -242,15 +246,16 @@ def suite_source(args, seeds):
         cmds.append(build_base_cmd(args, seed, placebo_base, [
             '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both', '--save-ckpt',
         ]))
-        cmds.append(build_base_cmd(args, seed, f'source_placebo_{args.dataset}_F_s{seed}', [
-            '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
-            '--load-ckpt', rq2_ckpt, '--eval-only',
-            '--eval-router-summary', 'placebo', '--eval-expert-summary', 'placebo',
-        ]))
-        cmds.append(build_base_cmd(args, seed, f'source_placebo_{args.dataset}_T_s{seed}', [
-            '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
-            '--router-summary', 'placebo', '--expert-summary', 'placebo',
-        ]))
+        for dest, router, experts in (('router', 'placebo', 'phi'), ('experts', 'phi', 'placebo'),
+                                      ('both', 'placebo', 'placebo')):
+            common = ['--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both']
+            cmds.append(build_base_cmd(args, seed, f'source_placebo_{args.dataset}_F_{dest}_s{seed}', common + [
+                '--load-ckpt', rq2_ckpt, '--eval-only',
+                '--eval-router-summary', router, '--eval-expert-summary', experts,
+            ]))
+            cmds.append(build_base_cmd(args, seed, f'source_placebo_{args.dataset}_T_{dest}_s{seed}', common + [
+                '--router-summary', router, '--expert-summary', experts,
+            ]))
 
         # 4. Whole-summary removal with additive experts (equal size, Table 2, 6, 9)
         add_tag = f'source_whole_add_{args.dataset}_T11_s{seed}'
@@ -317,7 +322,9 @@ def multi_path_commands(args, seeds, suite):
         'first_stage': 'stage1-summary',
         'view_fusion': 'fusion-summary',
     }
-    if suite == 'rq2':
+    if suite == 'dialogue_acts':
+        pathway_flags = {f'layer_{i}': None for i in range(1, 5)}
+    elif suite == 'rq2':
         pathway_flags = {key: pathway_flags[key] for key in ('router', 'experts')}
     elif suite == 'sixpath':
         pathway_flags = {
@@ -331,14 +338,16 @@ def multi_path_commands(args, seeds, suite):
     common = [
         '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
     ]
-    if suite != 'rq2':
+    if suite == 'dialogue_acts':
+        common = ['--backbone', 'dialogue_act_transformer']
+    elif suite != 'rq2':
         common.extend(['--stage1-bias', '--fusion-bias-mode', 'phi'])
     if suite == 'sixpath':
         common.extend(['--branch-gate-bias-mode', 'phi'])
     if suite == 'fourpath_unfrozen':
         common.append('--unfreeze-text-encoder')
     if args.protocol == 'valid':
-        common.append('--eval-valid')
+        common.append('--valid-only')
 
     pathways = tuple(pathway_flags)
     settings = {key: {key} for key in pathways}
@@ -346,6 +355,8 @@ def multi_path_commands(args, seeds, suite):
 
     def mask_flags(removed, fixed=False):
         prefix = '--eval-' if fixed else '--'
+        if suite == 'dialogue_acts':
+            return [prefix + 'layer-biases', *('zero' if key in removed else 'phi' for key in pathways)]
         return [
             item
             for key, flag in pathway_flags.items()
@@ -353,93 +364,178 @@ def multi_path_commands(args, seeds, suite):
         ]
 
     intact, fixed, retrained, full_matrix = [], {key: [] for key in settings}, {key: [] for key in settings}, []
-    prefix = f'{suite}_{args.dataset}' if not args.protocol else f'{suite}_{args.dataset}_{args.protocol}_protocol'
+    dataset = 'DailyDialogActs' if suite == 'dialogue_acts' else args.dataset
+    prefix = f'{suite}_{dataset}' if not args.protocol else f'{suite}_{dataset}_{args.protocol}_protocol'
+
+    def arm(seed, removed, fixed=False):
+        code = ''.join('0' if pathway in removed else '1' for pathway in pathways)
+        kind = 'F' if fixed else 'T'
+        extra = mask_flags(removed, fixed=fixed)
+        if fixed:
+            ckpt = os.path.join(args.output_dir, f'{prefix}_T{"1" * len(pathways)}_s{seed}.pt')
+            extra.extend(['--load-ckpt', ckpt, '--eval-only'])
+        elif args.evaluate_test:
+            extra.append('--save-ckpt')
+        return build_base_cmd(args, seed, f'{prefix}_{kind}_{code}_s{seed}', common + extra, dataset=dataset)
+
     for seed in seeds:
         base_tag = f'{prefix}_T{"1" * len(pathways)}_s{seed}'
-        ckpt = os.path.join(args.output_dir, f'{base_tag}.pt')
-        intact.append(build_base_cmd(args, seed, base_tag, common + ['--save-ckpt']))
+        intact.append(build_base_cmd(args, seed, base_tag, common + ['--save-ckpt'], dataset=dataset))
         for key, removed in settings.items():
-            code = ''.join('0' if pathway in removed else '1' for pathway in pathways)
-            fixed[key].append(build_base_cmd(
-                args, seed, f'{prefix}_F_{code}_s{seed}',
-                common + ['--load-ckpt', ckpt, '--eval-only'] + mask_flags(removed, fixed=True),
-            ))
-            retrained[key].append(build_base_cmd(
-                args, seed, f'{prefix}_T_{code}_s{seed}',
-                common + mask_flags(removed),
-            ))
+            fixed[key].append(arm(seed, removed, fixed=True))
+            retrained[key].append(arm(seed, removed))
         full_matrix.append(intact[-1])
         full_matrix.extend(fixed[key][-1] for key in settings)
         full_matrix.extend(retrained[key][-1] for key in settings)
-    return pathways, intact, fixed, retrained, full_matrix
+        if args.joint_pairs:
+            if suite == 'fourpath' and dataset in ('MELD', 'IEMOCAP'):
+                pairs = combinations(pathways, 2)
+            elif suite == 'sixpath' and dataset == 'MELD':
+                pairs = [('experts', 'first_stage_av')]
+            else:
+                raise ValueError('Table 11 pairs use MELD or IEMOCAP fourpath, or MELD sixpath')
+            for pair in pairs:
+                full_matrix.extend((arm(seed, set(pair), fixed=True), arm(seed, set(pair))))
+    return pathways, intact, fixed, retrained, full_matrix, arm
 
 
 def run_calibrated_suite(args, seeds, defaults):
     from evaluate import cmd_structural_check
-    from src.metrics import check_calibration_protocol
+    from src.metrics import check_calibration_protocol, select_removal_set
 
-    pathways, intact, fixed, retrained, _ = multi_path_commands(args, seeds, args.suite)
+    pathways, intact, fixed, retrained, _, arm = multi_path_commands(args, seeds, args.suite)
     structural = cmd_structural_check(SimpleNamespace(
         config=args.config, dataset=args.dataset, feature_set=args.feature_set, backbone='auto',
         variant='tamed', placement='joint', expert_cond='dynamic', top_k=0,
         separate_stage2=False, removal_kind='bias', k_paths=len(pathways),
     ))
 
-    def run_scores(commands):
+    def run_scores(commands, split):
         scores = []
         for command in commands:
             subprocess.run(command, check=True)
             tag = command[command.index('--run-name') + 1]
             with (Path(args.output_dir) / f'{tag}.json').open(encoding='utf-8') as stream:
-                score = json.load(stream)
-            scores.append(score)
-        splits = ('valid', 'test') if args.protocol == 'valid' else ('test',)
-        return {split: sum(row[f'{split}_wf1_raw'] for row in scores) / len(scores) for split in splits}
+                scores.append(json.load(stream)[f'{split}_wf1_raw'])
+        return sum(scores) / len(scores)
 
-    baseline = run_scores(intact)
-    fixed_scores = {key: run_scores(fixed[key]) for key in pathways}
     decision_split = args.protocol
-    rel = {key: baseline[decision_split] - fixed_scores[key][decision_split] for key in pathways}
+    baseline = run_scores(intact, decision_split)
+    fixed_scores = {key: run_scores(fixed[key], decision_split) for key in pathways}
+    rel = {key: baseline - fixed_scores[key] for key in pathways}
     trained = {}
     rec_all = rec_probe = None
     if structural['structural_pass']:
         probe = max(rel, key=rel.get)
-        fixed_scores['all'] = run_scores(fixed['all'])
-        trained['all'] = run_scores(retrained['all'])
-        trained[probe] = run_scores(retrained[probe])
-        rec_all = trained['all'][decision_split] - fixed_scores['all'][decision_split]
-        rec_probe = trained[probe][decision_split] - fixed_scores[probe][decision_split]
+        trained[probe] = run_scores(retrained[probe], decision_split)
+        rec_probe = trained[probe] - fixed_scores[probe]
+        if args.probe_first_offset is None or abs(rec_probe - args.probe_first_offset) <= defaults['probe_threshold'] + 1e-12:
+            fixed_scores['all'] = run_scores(fixed['all'], decision_split)
+            trained['all'] = run_scores(retrained['all'], decision_split)
+            rec_all = trained['all'] - fixed_scores['all']
 
     plan = check_calibration_protocol(
         rel, rec_all, rec_probe=rec_probe, n_seeds=len(seeds),
         keeps_param_count=structural['keeps_param_count'],
         shared_upstream_source=structural['shared_upstream_source'],
         probe_threshold=defaults['probe_threshold'], borderline_band=defaults['borderline_band'],
+        reference_offset=args.probe_first_offset,
     )
     for key in plan['retrain_individually']:
         if key not in trained:
-            trained[key] = run_scores(retrained[key])
-    test_offset = trained['all']['test'] - fixed_scores['all']['test'] if 'all' in trained else None
-    results = {}
-    for key in pathways:
-        test_rel = baseline['test'] - fixed_scores[key]['test']
-        if key in trained:
-            test_cost = baseline['test'] - trained[key]['test']
-            source = 'retrained'
-        else:
-            test_cost = test_rel - test_offset
-            source = 'calibrated_control'
-        results[key] = {
-            'reliance': test_rel, 'necessity_estimate': test_cost, 'source': source,
-            'keep': test_cost >= defaults['decision_threshold'],
-        }
+            trained[key] = run_scores(retrained[key], decision_split)
+
+    def pathway_estimates(baseline, ablated, fitted, offset):
+        rows = {}
+        for key in pathways:
+            reliance = baseline - ablated[key]
+            cost = baseline - fitted[key] if key in fitted else reliance - offset
+            rows[key] = {
+                'reliance': reliance, 'necessity_estimate': cost,
+                'source': 'retrained' if key in fitted else 'calibrated_control',
+            }
+        return rows
+
+    decisions = pathway_estimates(baseline, fixed_scores, trained, rec_all)
+    for row in decisions.values():
+        row['keep'] = row['necessity_estimate'] >= defaults['decision_threshold'] - 1e-12
     report = {
         'decision_split': decision_split, 'seeds': list(seeds), 'structural': structural,
-        'protocol': plan, 'test_control_offset': test_offset, 'test_pathways': results,
+        'decision_threshold': defaults['decision_threshold'], 'protocol': plan,
+        'pathway_decisions': decisions,
     }
+    final_commands = intact
+    if len(pathways) >= 3:
+        single_costs = {key: row['necessity_estimate'] for key, row in decisions.items()}
+        joint_fitted = {}
+        if 'all' in trained:
+            joint_fitted[frozenset(pathways)] = (trained['all'], retrained['all'])
+        initial_joint_fits = len(joint_fitted)
+
+        def fit_joint(candidate):
+            if candidate not in joint_fitted:
+                commands = [arm(seed, candidate) for seed in seeds]
+                joint_fitted[candidate] = (run_scores(commands, decision_split), commands)
+            return joint_fitted[candidate]
+
+        def joint_cost(candidate):
+            if candidate in joint_fitted or not plan['accepted']:
+                return baseline - fit_joint(candidate)[0]
+            ablated = run_scores([arm(seed, candidate, fixed=True) for seed in seeds], decision_split)
+            return baseline - ablated - rec_all
+
+        dropped, steps = select_removal_set(single_costs, joint_cost, defaults['decision_threshold'],
+                                            skip_by_single_sum=not plan['accepted'] and args.suite != 'dialogue_acts')
+        final_score = baseline
+        if len(dropped) == 1 and dropped[0] in trained:
+            final_score, final_commands = trained[dropped[0]], retrained[dropped[0]]
+        elif dropped:
+            final_score, final_commands = fit_joint(frozenset(dropped)) if len(dropped) > 1 else (
+                run_scores(retrained[dropped[0]], decision_split), retrained[dropped[0]],
+            )
+        extra_models = len(joint_fitted) - initial_joint_fits + int(len(dropped) == 1 and dropped[0] not in trained)
+        report['final_design'] = {
+            'dropped': dropped, 'steps': steps, 'retrained_cost': baseline - final_score,
+            'extra_training_runs': extra_models * len(seeds),
+            'total_training_runs_excluding_intact': plan['protocol_runs'] + extra_models * len(seeds),
+        }
+    if decision_split == 'test':
+        report.update(test_control_offset=rec_all, test_pathways=decisions)
     out = Path(args.output_dir) / f'{args.suite}_{args.dataset}_{args.protocol}_protocol.json'
     out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(out)
+
+    if args.evaluate_test:
+        def evaluate_checkpoints(commands):
+            test_commands = []
+            for original in commands:
+                command = [arg for arg in original if arg not in ('--valid-only', '--save-ckpt')]
+                tag_index = command.index('--run-name') + 1
+                tag = command[tag_index]
+                if '--eval-only' not in command:
+                    checkpoint = Path(args.output_dir) / f'{tag}.pt'
+                    command.extend(['--eval-only', '--load-ckpt', str(checkpoint)])
+                command[tag_index] = f'{tag}_test'
+                test_commands.append(command)
+            return run_scores(test_commands, 'test')
+
+        test_out = out.with_name(f'{out.stem}_test.json')
+        if 'final_design' in report:
+            test_report = {
+                'validation_report': out.name, 'dropped': report['final_design']['dropped'],
+                'test_wf1': evaluate_checkpoints(final_commands),
+            }
+        else:
+            test_base = evaluate_checkpoints(intact)
+            test_fixed = {key: evaluate_checkpoints(fixed[key]) for key in fixed_scores}
+            test_trained = {key: evaluate_checkpoints(retrained[key]) for key in trained}
+            test_offset = test_trained['all'] - test_fixed['all'] if 'all' in trained else None
+            test_report = {
+                'validation_report': out.name, 'test_control_offset': test_offset,
+                'test_pathways': pathway_estimates(test_base, test_fixed, test_trained, test_offset),
+            }
+        test_out.write_text(json.dumps(test_report, indent=2) + '\n', encoding='utf-8')
+        print(test_out)
 
 
 def suite_new_corpora(args, seeds):
@@ -592,10 +688,10 @@ def parse_args():
         required=True,
         choices=[
             'rq1', 'rq2', 'source', 'fourpath', 'fourpath_unfrozen',
-            'sixpath', 'new_corpora', 'rq3', 'sessions', 'all',
+            'sixpath', 'new_corpora', 'dialogue_acts', 'rq3', 'sessions', 'all',
         ],
     )
-    parser.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'EmoryNLP'])
+    parser.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP'])
     parser.add_argument('--meld-split', choices=['MELD-F', 'MELD-C', 'MELD-P'])
     parser.add_argument('--feature-set', default='auto', choices=['auto', 'wavlm_clip', 'sdt', 'cached', 'affectdenseface', 'roberta'])
     parser.add_argument('--session-cond', default='dynamic', choices=['dynamic', 'additive'])
@@ -611,11 +707,26 @@ def parse_args():
     parser.add_argument('--no-cuda', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--protocol', choices=('valid', 'test'), help='Run the two-part check using scores from this split')
-    return parser.parse_args()
+    parser.add_argument('--eval-valid', action='store_true', help='Record validation scores alongside test scores in the full matrix')
+    parser.add_argument('--evaluate-test', action='store_true', help='Score frozen validation decisions on the test split')
+    parser.add_argument('--probe-first-offset', type=float, help='Skip the control if the probe differs from this prior offset by more than the probe threshold')
+    parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 11')
+    args = parser.parse_args()
+    if args.evaluate_test and args.protocol != 'valid':
+        parser.error('--evaluate-test requires --protocol valid')
+    if args.eval_valid and args.protocol:
+        parser.error('--eval-valid is for collecting both splits in the full matrix')
+    if args.probe_first_offset is not None and not args.protocol:
+        parser.error('--probe-first-offset requires --protocol')
+    if args.joint_pairs and (args.protocol or args.suite not in ('fourpath', 'sixpath')):
+        parser.error('--joint-pairs requires the full fourpath or sixpath suite')
+    return args
 
 
 def main():
     args = parse_args()
+    if args.suite == 'dialogue_acts':
+        args.dataset = 'DailyDialogActs'
     with open(args.config, 'r', encoding='utf-8') as f:
         cfg = json.load(f)
     args.dataset_configs = cfg['datasets']
@@ -631,8 +742,8 @@ def main():
         'rq2': suite_rq2,
         'source': suite_source,
         **{
-            name: (lambda args, seeds, suite=name: multi_path_commands(args, seeds, suite)[-1])
-            for name in ('fourpath', 'fourpath_unfrozen', 'sixpath')
+            name: (lambda args, seeds, suite=name: multi_path_commands(args, seeds, suite)[4])
+            for name in ('fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts')
         },
         'new_corpora': suite_new_corpora,
         'rq3': suite_rq3,
@@ -644,21 +755,23 @@ def main():
         'rq1': multimodal, 'rq2': multimodal, 'source': english,
         'fourpath': multimodal, 'fourpath_unfrozen': english,
         'sixpath': args.dataset == 'MELD', 'new_corpora': True,
+        'dialogue_acts': args.dataset == 'DailyDialogActs',
         'rq3': multimodal, 'sessions': True,
     }
     if args.suite != 'all' and not supported[args.suite]:
         raise ValueError(f'The paper does not run {args.suite} on {args.dataset}')
     if args.protocol:
-        if args.suite not in ('rq2', 'fourpath', 'fourpath_unfrozen', 'sixpath'):
-            raise ValueError('--protocol applies to the rq2, fourpath, fourpath_unfrozen and sixpath suites')
+        if args.suite not in ('rq2', 'fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts'):
+            raise ValueError('--protocol applies to rq2, fourpath, fourpath_unfrozen, sixpath and dialogue_acts')
         if args.dry_run:
-            pathways, intact, fixed, retrained, _ = multi_path_commands(args, seeds, args.suite)
+            pathways, intact, fixed, retrained, _, _ = multi_path_commands(args, seeds, args.suite)
             print('Intact and fixed-weight single removals')
             for cmd in intact + [cmd for key in pathways for cmd in fixed[key]]:
                 print(subprocess.list2cmdline(cmd))
             print('Conditional fixed-weight all-off evaluation and retraining')
             for cmd in fixed['all'] + [cmd for commands in retrained.values() for cmd in commands]:
                 print(subprocess.list2cmdline(cmd))
+            print('Joint removals and final retraining depend on the observed costs')
         else:
             run_calibrated_suite(args, seeds, cfg['defaults'])
         return
@@ -666,7 +779,7 @@ def main():
         cmds = []
         for key in (
             'rq1', 'rq2', 'source', 'fourpath', 'fourpath_unfrozen',
-            'sixpath', 'new_corpora', 'rq3', 'sessions',
+            'sixpath', 'new_corpora', 'dialogue_acts', 'rq3', 'sessions',
         ):
             if supported[key] and (key != 'sessions' or args.dataset == 'IEMOCAP'):
                 cmds.extend(builders[key](args, seeds))

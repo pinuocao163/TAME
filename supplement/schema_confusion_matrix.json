@@ -1,13 +1,19 @@
 {
-  "description": "Schema for per-dialogue, per-seed confusion matrices exported by scripts/evaluate.py",
-  "n_classes": 6,
+  "description": "Example layout with two classes. Each matrix is n_classes by n_classes with gold rows and predicted columns. The example contains zero counts.",
+  "n_classes": 2,
   "seeds": {
-    "0": {
+    "42": {
       "source": "<run_name>_dialogues.pk",
       "confusion_matrices": {
-        "<dialogue_id>": [
-          [0, 0, 0, 0, 0, 0]
-        ]
+        "<dialogue_id>": [[0, 0], [0, 0]]
+      },
+      "subset_confusion_matrices": {
+        "<dialogue_id>": {
+          "speaker_switch": [[0, 0], [0, 0]],
+          "speaker_same": [[0, 0], [0, 0]],
+          "emotion_shift": [[0, 0], [0, 0]],
+          "emotion_stable": [[0, 0], [0, 0]]
+        }
       }
     }
   }

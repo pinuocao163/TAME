@@ -13,17 +13,19 @@ This repository implements:
 - **Reliance vs. Necessity, Shared Recovery & Calibrated Ablation (RQ2 & RQ3, Tables 2 & 6–10, Figs. 3–5)**:
   - Fixed-weight ablation ($F_S$) vs. retrained evaluation ($T_S$) for bias removal ($h_\Phi \to h_0$) and whole-summary removal ($h = 0$).
   - Four accounts of recovery (**Takeover**, **Additive**, **Proportional**, **Shared**), repair overlap $\Omega = \mathrm{Rec}(a) + \mathrm{Rec}(b) - \mathrm{Rec}(ab) = O - O_F$, ratio $\gamma$, fixed-offset transfer ($0.20$), single-control calibration ($\hat{\eta} = \mathrm{Rec}(S_{\text{all}})$), control+probe pooled calibration ($\hat{\eta}_{\text{pool}} = \frac{1}{2}[\mathrm{Rec}(S_{\text{all}}) + \mathrm{Rec}(k^*)]$), and equal-budget redundancy comparison ($\hat{O}_{\text{all}} = O_F + \mathrm{Rec}(S_{\text{all}})$ vs. $\hat{O}_{\text{probe}} = O_F + \mathrm{Rec}(k^*)$).
-  - Source controls (frozen attention, separate second-stage attention, orthogonal placebo perturbation), unfrozen RoBERTa text encoder, DailyDialog and EmoryNLP validation corpora, and multi-pathway calibration at $K = 4$ (router, experts, first-stage attention, view fusion) and $K = 6$ (adding branch-gate biases and splitting first-stage biases into text vs. audio/video).
-  - The **two-part calibration check** (Section 4.4 & Table 9a/b): executable pre-training computational-graph structural check (`scripts/evaluate.py structural-check`), empirical largest-damage probe check ($|\mathrm{Rec}(k^*) - \mathrm{Rec}(S_{\text{all}})| \le 0.08$), borderline-band individual retraining ($[0.10, 0.20]$), validation-frozen protocol evaluation (`val-frozen-protocol`), failure-inclusive multi-pathway budget accounting ($K + 1$ models when structural passes and probe fails; `130` vs. `100` runs across all six $K \ge 4$ settings), and offset-source comparisons (Table 9b).
+  - Source controls include frozen or separate attention, and placebo perturbations at the router, experts, or both. The same-turn expert control keeps both modalities in a branch while masking other turns. The four-layer dense Transformer predicts DailyDialog dialogue acts with one independently removable bias per layer (Table 12).
+  - The two-part check applies the largest-damage probe and the all-off control, with a probe gap of at most `0.08` and borderline retraining in `[0.10, 0.20]`. The experiment runner supports decisions locked on validation, held-out testing of the final design, and the probe-first variant in Appendix D.3.
 - **Encoders, Language Models & Statistical Inference (Appendix B.1–B.3, C.3 & D)**:
   - Feature extraction and fine-tuning for RoBERTa-Large, Chinese RoBERTa-wwm-ext, EmoBERTa, WavLM-Large, and CLIP ViT-L/14 (`scripts/extract_features.py`). The Qwen2.5-Omni-7B entry point supports Thinker feature extraction, frozen heads, LoRA, and greedy generative evaluation (`scripts/train_omni.py`).
   - Paired and crossed whole-dialogue/seed bootstrap CIs (10,000 draws) accepting either `*_dialogues.pk` files or exported `confusion_matrices.json` directly, Bonferroni correction ($m = 4$, 98.75\% CIs), non-inferiority testing ($\delta_{\text{NI}} = 0.15$), TOST equivalence testing ($\pm 0.10$ at 90\% CI), Table 7a reliability and keep/drop decision error reporting both fixed full-sample reference and paired per-draw retrained reference, subset contrasts with class-proportion-matched reweighted confusion matrices, and fixed-weight routing stability bounds (Appendix A.2).
+
+The release includes paper summaries and artifact export schemas. Recomputing the published confidence intervals, equivalence tests, and decision error rates requires the original dialogue-level records or fresh predictions from reruns. See [artifact availability and export](supplement/README.md).
 
 ## Methodology Summary
 
 1. **Two Stages of Dialogue Context (Section 3.2)**: Modality projections with sinusoidal positions and local speaker embeddings form $U^m \in \mathbb{R}^{L \times d}$ ($m \in \{T, A, V\}$, $d = 128$; $d = 256$ single-stream). Nine directed 8-head attention branches compute utterance states $X^{p \to q} = U^q + \mathrm{Drop}(\mathrm{MHA}(U^q, U^p, U^p))$ (Eq. 1). A single-head second-stage attention layer builds summary $h_r = (A_r V)_i$ with relational bias $\Phi_{ij} = w_s \mathbf{1}[s_i = s_j] - w_t |i - j|$ ($w_s, w_t > 0$, softplus-parameterized, initialized at $1.0$ and $0.1$; $r = 0$ removes the bias while keeping content attention; Eqs. 2–3).
 2. **Context-Routed Mixture of Experts (Section 3.3)**: A router $g(u) = \mathrm{softmax}(u W_g + b_g)$ weights $N = 8$ experts (four bottleneck experts $\mathcal{B}$ passing through a Gaussian VIB and four direct experts $\mathcal{D}$; Eq. 5) across three placements (Eq. 4): `input` (experts read $h$), `joint` (router and experts read $h$), and `gate` (router only reads $h$). By default, `input` and `joint` use dynamic experts reading $x + \sigma([x, h] U_d + b_d) \odot h$ (+0.30M params); `--expert-cond additive` keeps all placements at identical size.
-3. **Calibrated Ablation & Two-Part Check (Section 4.4)**: Under shared recovery ($\mathrm{Rec}(S) = \eta + \epsilon_S$), one all-off retrained control estimates $\hat{\eta} = \mathrm{Rec}(S_{\text{all}})$, calibrating pathway costs and redundancy via $\widehat{\mathrm{Nec}}(a) = \mathrm{Rel}(a) - \hat{\eta}$ and $\hat{O} = O_F + \hat{\eta}$ (Eq. 13). The protocol checks parameter preservation and shared summary sources before training the control and the largest-damage probe $k^* = \arg\max_k \mathrm{Rel}(k)$. It accepts if $|\mathrm{Rec}(k^*) - \mathrm{Rec}(S_{\text{all}})| \le 0.08$ and individually retrains any remaining pathway whose calibrated cost falls in $[0.10, 0.20]$. A failed check triggers individual retraining of every pathway, reusing the probe if it was already trained.
+3. **Calibrated Ablation & Two-Part Check (Section 4.4)**. Apply the offset to a single pathway or a joint removal $S$ using $\widehat{\mathrm{Nec}}(S) = \mathrm{Rel}(S) - \mathrm{Rec}(S_{\text{all}})$. Check parameter preservation and shared summary sources before training the probe and control. Retrain each pathway after a failed check. After acceptance, retrain borderline pathways individually. Add a removal to the final design only while the joint cost stays below `0.15`, then retrain the chosen design.
 
 ## Environment and Dependencies
 
@@ -52,7 +54,7 @@ If running the unfrozen RoBERTa text-encoder control (`--unfreeze-text-encoder`,
 │   ├── seed_manifest.json           # Seed assignments (42..46, 42..56, 42..44) and exported confusion-matrix layout
 │   ├── table1_table5_placements.json# Published placement results (Tables 1, 4, and 5)
 │   ├── table6_rq2_summary.json      # Full 8-row Table 2, Table 6, Table 7a point errors, and redundancy comparison
-│   ├── table8_kpath_summary.json    # Table 8 (K=4, K=6) & Table 10 (K=4 unfrozen RoBERTa) per-pathway cells
+│   ├── table8_kpath_summary.json    # Table 8 per-pathway results for frozen and unfrozen encoders
 │   └── table9_check_25_settings.json# Table 9a/b: all 25 check settings (15 accepted, 10 rejected) & K>=4 budget
 ├── scripts/
 │   ├── train.py                     # Unified training, validation selection, fixed-weight ablation, and --eval-valid CLI
@@ -230,6 +232,7 @@ Use `scripts/run_experiments.py` to preview (`--dry-run`) or train the TAMED exp
 | `fourpath_unfrozen` | Table 9a (last row): $K = 4$ bias pathways with `--unfreeze-text-encoder` on MELD-F and IEMOCAP S5 |
 | `sixpath` | Tables 8 & 9: $K = 6$ bias pathways on MELD-F (router, experts, first-stage text only, first-stage audio/video, view fusion, branch gates) |
 | `new_corpora` | Tables 2 & 9, Appendix D.2: DailyDialog and EmoryNLP two-pathway bias removal set in advance |
+| `dialogue_acts` | Table 12, Appendix D.4: DailyDialog four-class dialogue-act prediction with a dense four-layer Transformer |
 | `rq3` | Table 4, Figs. 7–8, Appendix C.2–C.3: head controls (`plain_moe`, `plain_moe_sup`, `dense_single`, `dense_two_path`), component ablations, expert count sweep ($N \in \{4, 8, 16, 32\}$), single-stream backbones, 6 conditioning alternatives, MELD-C learning-rate grid, M3ED AffectDenseFace |
 | `sessions` | Appendix B.2: 5-fold IEMOCAP held-out session rotation (Sessions 1–5) |
 
@@ -248,15 +251,19 @@ Pass `--text-features-template` for per-fold and per-seed snapshots. `--data-pat
 
 ```bash
 python scripts/run_experiments.py --suite fourpath --dataset MELD \
-  --protocol test --text-features-template 'features/{dataset}/{meld_split}/roberta_s{seed}.pt' \
+  --protocol valid --text-features-template 'features/{dataset}/{meld_split}/roberta_s{seed}.pt' \
   --output-dir results/meld_fourpath
 ```
 
-`--protocol test` reproduces the check based on the selected split's W-F1. `--protocol valid` freezes the probe, acceptance decision, and borderline cases on validation before calculating the test estimates. Both modes support `rq2` for two bias pathways, `fourpath`, `fourpath_unfrozen`, and `sixpath`. The JSON report records the runs counted by the protocol and the source of each final estimate. Running without `--protocol` produces the full matrix for retrospective error comparisons.
+`--protocol valid` fixes the probe, check, borderline retrainings, and `keep` decisions on validation scores. With three or more pathways it also evaluates candidate joint removals and retrains the selected `final_design`. Add `--evaluate-test` to evaluate only that design after the validation report is written. `--protocol test` replays the test-score comparisons. Add `--probe-first-offset 0.20` to skip the control when probe recovery differs from the transferred offset by more than `0.08`.
+
+Run `scripts/evaluate.py design-summary` to replay the published choices and joint costs from Tables 10–12. The full `fourpath` and `sixpath` suites accept `--joint-pairs` for the paired removals in Table 11. Run the full matrix with `--eval-valid` and pass matching per-seed score JSONs to `scripts/evaluate.py val-frozen-protocol` to compare validation choices with held-out retraining. `scripts/evaluate.py protocol-bootstrap` uses dialogue-level files for the same arms. Use `J`, `F_all`, `T_all`, `F_singles`, and `T_singles` as arm keys per setting. The single-removal keys map pathway names to file lists. Set `encoder` to `frozen` or `unfrozen` for the bootstrap summary.
+
+For the Appendix D.1 speaker readout, add `--speaker-probe` to `train.py --eval-only --load-ckpt ...` with the intact joint model's data and architecture flags. The diagnostic fits a linear classifier on training dialogues for each of the three summaries and reports accuracy on held-out dialogues. It concatenates branch summaries before fitting.
 
 ### Qwen2.5-Omni-7B
 
-Use a Transformers release with `Qwen2_5OmniThinkerForConditionalGeneration`, plus `qwen-omni-utils` and the media decoding dependencies. LoRA also requires PEFT. A manifest contains `label_names` and `dialogues`. Each dialogue contains `dialogue_id`, `split`, and an ordered `utterances` list. Each utterance contains `text`, `speaker`, integer `label`, and paths `audio` and `video` to its media clips. The frozen head accepts an exported Thinker feature map with the same dialogue IDs and turn order. Supply the frozen head's epochs, batch size, and learning rate explicitly. Its default expert width is calculated from the paper's approximate 1.62M parameter budget and can be set with `--expert-width`.
+Use a Transformers release with `Qwen2_5OmniThinkerForConditionalGeneration`, plus `qwen-omni-utils` and the media decoding dependencies. LoRA also requires PEFT. A manifest contains `label_names` and `dialogues`. Each dialogue contains `dialogue_id`, `split`, and an ordered `utterances` list. Each utterance contains `text`, `speaker`, integer `label`, and paths `audio` and `video` to its media clips. The frozen head accepts an exported Thinker feature map with the same dialogue IDs and turn order. Supply the frozen head's epochs, batch size, and learning rate explicitly. Its experts use the single-stream width by default. Set `--expert-width` to load a checkpoint trained with a different width.
 
 ```bash
 python scripts/train_omni.py extract --manifest-json omni.json --out omni_features.pt
