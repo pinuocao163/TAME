@@ -8,8 +8,8 @@
                   "validation_nec_with_experts_removed": 0.38}
   },
   "table10_designs": {
-    "MELD-F_K4": {"full_runs": 20, "protocol_runs": 20, "full_hours": 1.70, "protocol_hours": 1.70, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.08, "protocol_cost": 0.08},
-    "S5_K4": {"full_runs": 20, "protocol_runs": 15, "full_hours": 1.10, "protocol_hours": 0.83, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.10, "protocol_cost": 0.10},
+    "MELD-F_K4": {"full_runs": 20, "protocol_runs": 20, "full_hours": 1.70, "protocol_hours": 1.70, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.09, "protocol_cost": 0.09},
+    "S5_K4": {"full_runs": 20, "protocol_runs": 15, "full_hours": 1.10, "protocol_hours": 0.83, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.08, "protocol_cost": 0.08},
     "M3ED_K4": {"full_runs": 20, "protocol_runs": 15, "full_hours": 1.90, "protocol_hours": 1.43, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.08, "protocol_cost": 0.08},
     "MELD-F_K6": {"full_runs": 35, "protocol_runs": 20, "full_hours": 2.98, "protocol_hours": 1.70, "full_drop": "first_stage_av", "protocol_drop": "experts", "full_cost": 0.06, "protocol_cost": 0.08},
     "MELD-F_unfrozen_K4": {"full_runs": 20, "protocol_runs": 25, "full_hours": 8.60, "protocol_hours": 10.75, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.05, "protocol_cost": 0.05},
@@ -17,20 +17,20 @@
   },
   "table11_joint_removals": {
     "MELD-F_K4": {
-      "router+experts": {"Rel": 0.69, "Nec": 0.51},
-      "router+first_stage": {"Rel": 0.82, "Nec": 0.59},
-      "router+view_fusion": {"Rel": 0.77, "Nec": 0.56},
-      "experts+first_stage": {"Rel": 0.64, "Nec": 0.42},
-      "experts+view_fusion": {"Rel": 0.59, "Nec": 0.39},
+      "router+experts": {"Rel": 0.71, "Nec": 0.53},
+      "router+first_stage": {"Rel": 0.85, "Nec": 0.62},
+      "router+view_fusion": {"Rel": 0.78, "Nec": 0.57},
+      "experts+first_stage": {"Rel": 0.64, "Nec": 0.43},
+      "experts+view_fusion": {"Rel": 0.60, "Nec": 0.40},
       "first_stage+view_fusion": {"Rel": 0.74, "Nec": 0.50}
     },
     "S5_K4": {
-      "router+experts": {"Rel": 0.86, "Nec": 0.64},
-      "router+first_stage": {"Rel": 1.04, "Nec": 0.77},
-      "router+view_fusion": {"Rel": 0.96, "Nec": 0.70},
-      "experts+first_stage": {"Rel": 0.81, "Nec": 0.56},
-      "experts+view_fusion": {"Rel": 0.73, "Nec": 0.49},
-      "first_stage+view_fusion": {"Rel": 0.94, "Nec": 0.65}
+      "router+experts": {"Rel": 0.87, "Nec": 0.65},
+      "router+first_stage": {"Rel": 1.03, "Nec": 0.75},
+      "router+view_fusion": {"Rel": 0.97, "Nec": 0.72},
+      "experts+first_stage": {"Rel": 0.82, "Nec": 0.56},
+      "experts+view_fusion": {"Rel": 0.72, "Nec": 0.48},
+      "first_stage+view_fusion": {"Rel": 0.96, "Nec": 0.69}
     },
     "MELD-F_K6": {"experts+first_stage_av": {"Rel": 0.49, "Nec": 0.27}}
   },

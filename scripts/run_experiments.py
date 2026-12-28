@@ -709,7 +709,7 @@ def parse_args():
     parser.add_argument('--protocol', choices=('valid', 'test'), help='Run the two-part check using scores from this split')
     parser.add_argument('--eval-valid', action='store_true', help='Record validation scores alongside test scores in the full matrix')
     parser.add_argument('--evaluate-test', action='store_true', help='Score frozen validation decisions on the test split')
-    parser.add_argument('--probe-first-offset', type=float, help='Skip the control if the probe differs from this prior offset by more than the probe threshold')
+    parser.add_argument('--probe-first-offset', type=float, help='Known offset for the same corpus and removal')
     parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 11')
     args = parser.parse_args()
     if args.evaluate_test and args.protocol != 'valid':
@@ -765,6 +765,8 @@ def main():
             raise ValueError('--protocol applies to rq2, fourpath, fourpath_unfrozen, sixpath and dialogue_acts')
         if args.dry_run:
             pathways, intact, fixed, retrained, _, _ = multi_path_commands(args, seeds, args.suite)
+            if args.probe_first_offset is not None:
+                print(f'Known offset for the probe screen: {args.probe_first_offset:g}')
             print('Intact and fixed-weight single removals')
             for cmd in intact + [cmd for key in pathways for cmd in fixed[key]]:
                 print(subprocess.list2cmdline(cmd))

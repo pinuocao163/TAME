@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import runpy
 import sys
 from pathlib import Path
 
@@ -341,7 +342,9 @@ def plot_controls(fig8_data, out_path):
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--rq2-json', required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--rq2-json')
+    source.add_argument('--published', action='store_true', help='Render the published Figures 3–8 from their plotting sources')
     parser.add_argument('--seeds-json', default=None)
     parser.add_argument('--fig7-json', default=None)
     parser.add_argument('--fig8-json', default=None)
@@ -352,6 +355,16 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.published:
+        destination = Path(args.out_dir)
+        destination.mkdir(parents=True, exist_ok=True)
+        names = ('relnec_large', 'recovery_large', 'calibration_all_large', 'dynseeds', 'placement_extra', 'controls')
+        for name in names:
+            with matplotlib.rc_context():
+                source = Path(__file__).with_name('paper_figures') / f'{name}.py'
+                runpy.run_path(str(source))['plot'](destination / f'{name}.pdf')
+        print(json.dumps({'out_dir': args.out_dir, 'files': [f'{name}.pdf' for name in names]}))
+        return
     with open(args.rq2_json, 'r', encoding='utf-8') as f:
         settings = json.load(f)
     os.makedirs(args.out_dir, exist_ok=True)

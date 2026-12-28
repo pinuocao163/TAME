@@ -500,7 +500,7 @@ def check_calibration_protocol(
     has_probe_data = rec_all is not None and rec_probe is not None
     reference_gap = (abs(float(rec_probe) - float(reference_offset))
                      if rec_probe is not None and reference_offset is not None else None)
-    early_reject = bool(structural_pass and rec_all is None and reference_gap is not None
+    early_reject = bool(structural_pass and reference_gap is not None
                         and reference_gap > float(probe_threshold) + 1e-12)
     if structural_pass and not (has_probe_data or early_reject):
         raise ValueError(f'Provide rec_all and recovery for probe {probe_key!r}')
@@ -509,7 +509,7 @@ def check_calibration_protocol(
 
     probe_gap = abs(rec_probe - rec_all) if has_probe_data else None
     probe_pass = probe_gap <= float(probe_threshold) + 1e-12 if has_probe_data else None
-    accepted = bool(structural_pass and probe_pass)
+    accepted = bool(structural_pass and probe_pass and not early_reject)
 
     eta_control = rec_all
     eta_pool = 0.5 * (rec_all + rec_probe) if has_probe_data else None
@@ -527,7 +527,7 @@ def check_calibration_protocol(
     all_retrain_models = k_count
     all_retrain_runs = k_count * int(n_seeds)
     if not structural_pass or early_reject:
-        # Structural check rejects before training the all-off control or probe.
+        # Neither rejection needs the all-off control.
         protocol_models = k_count
         retrain_individually = list(rel_singles.keys())
         control_trained = False
@@ -560,6 +560,7 @@ def check_calibration_protocol(
         'probe_threshold': float(probe_threshold),
         'probe_pass': probe_pass,
         'reference_probe_gap': reference_gap,
+        'reference_offset': reference_offset,
         'control_skipped_after_probe': early_reject,
         'accepted': accepted,
         'control_trained': control_trained,
@@ -645,7 +646,7 @@ def summarize_protocol_budget(per_setting_rows, min_k=3):
     proto_runs = run_total(subset)
     acc_rows = [r for r in subset if r['protocol']['accepted']]
     probe_fail_rows = [
-        r for r in subset if r['protocol']['structural_pass'] and not r['protocol']['probe_pass']
+        r for r in subset if r['protocol']['structural_pass'] and not r['protocol']['accepted']
     ]
     struct_fail_rows = [r for r in subset if not r['protocol']['structural_pass']]
 
@@ -904,6 +905,7 @@ def evaluate_validation_frozen_protocol(
     borderline_band=(0.10, 0.20),
     decision_threshold=0.15,
     n_seeds=5,
+    reference_offset=None,
 ):
     """Freeze the entire pathway decision on validation and assess it against test retraining."""
     val_proto = check_calibration_protocol(
@@ -915,6 +917,7 @@ def evaluate_validation_frozen_protocol(
         probe_threshold=probe_threshold,
         borderline_band=borderline_band,
         n_seeds=n_seeds,
+        reference_offset=reference_offset,
     )
     probe_key = val_proto['probe_key']
     accepted = val_proto['accepted']
@@ -1063,7 +1066,16 @@ def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_t
 
     per_setting = {}
     for name, cfg in settings.items():
-        if 'F_11' not in cfg and 'Rec_a' in cfg:
+        if 'Rel' in cfg and 'Nec' in cfg:
+            rel, nec = cfg['Rel'], cfg['Nec']
+            per_setting[name] = {
+                'group': cfg['group'], 'corpus': cfg['corpus'], 'recovery_only': False,
+                **calibrate_four_accounts(
+                    0.0, -rel['a'], -rel['b'], -rel['ab'], -nec['a'], -nec['b'], -nec['ab'],
+                    threshold=threshold, fixed_offset=fixed_offset,
+                ),
+            }
+        elif 'F_11' not in cfg and 'Rec_a' in cfg:
             per_setting[name] = _recovery_only_entry(cfg, fixed_offset)
         else:
             per_setting[name] = {
@@ -1236,10 +1248,11 @@ def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_t
 
     four_path_row = None
     if kpath_settings:
-        # Table 2 "Bias, four pathways" covers MELD-F and S5 K=4 (n=8 single-pathway costs)
+        # Table 2 includes all three K=4 settings with a frozen encoder.
         e_plain, e_fix, e_ctrl = [], [], []
         for k_name, cfg in kpath_settings.items():
-            if len(cfg['F_singles']) == 4 and ('MELD' in k_name or 'S5' in k_name) and 'unfrozen' not in k_name.lower():
+            encoder = cfg.get('encoder', 'unfrozen' if 'unfrozen' in k_name.lower() else 'frozen')
+            if len(cfg['F_singles']) == 4 and encoder == 'frozen':
                 res_k = evaluate_kpath_calibration(
                     cfg['J'], cfg['F_singles'], cfg['T_singles'], cfg['F_all'], cfg['T_all'],
                     fixed_offset=fixed_offset,
@@ -1371,7 +1384,8 @@ def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000, a
 
 
 def evaluate_protocol_uncertainty(settings, n_draws=10000, seed=42, fixed_offset=0.20,
-                                  threshold=0.15, probe_threshold=0.08, borderline_band=(0.10, 0.20)):
+                                  threshold=0.15, probe_threshold=0.08, borderline_band=(0.10, 0.20),
+                                  reference_offset=None):
     """Rerun probe selection, calibration and borderline retraining in each crossed draw."""
     by_group = {}
     for index, setting in enumerate(settings.values()):
@@ -1395,6 +1409,7 @@ def evaluate_protocol_uncertainty(settings, n_draws=10000, seed=42, fixed_offset
                 keeps_param_count=setting.get('keeps_param_count', True),
                 shared_upstream_source=setting.get('shared_upstream_source', True),
                 probe_threshold=probe_threshold, borderline_band=borderline_band,
+                reference_offset=setting.get('reference_offset', reference_offset),
             )
             group['accepted'] += int(protocol['accepted'])
             comparisons = compare_pathway_decisions(
@@ -1804,6 +1819,7 @@ def evaluate_kpath_calibration(
     borderline_band=(0.10, 0.20),
     n_seeds=5,
     decision_threshold=0.15,
+    reference_offset=None,
 ):
     """Evaluate K-pathway (K=4, K=6, etc.) calibration with control, fixed offset, pooled offset, and protocol (Table 8)."""
     names = list(f_singles.keys())
@@ -1825,6 +1841,7 @@ def evaluate_kpath_calibration(
         probe_threshold=probe_threshold,
         borderline_band=borderline_band,
         n_seeds=n_seeds,
+        reference_offset=reference_offset,
     )
     probe_key = protocol['probe_key']
     rec_probe = protocol['rec_probe']

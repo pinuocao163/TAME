@@ -185,6 +185,7 @@ def cmd_recovery_accounts(args):
                 borderline_band=(args.borderline_low, args.borderline_high),
                 n_seeds=cfg.get('n_seeds', 5),
                 decision_threshold=args.threshold,
+                reference_offset=args.probe_first_offset,
             )
         result['kpath'] = kp_out
         grouped = {}
@@ -417,6 +418,7 @@ def cmd_val_frozen_protocol(args):
             borderline_band=(args.borderline_low, args.borderline_high),
             decision_threshold=args.decision_threshold,
             n_seeds=item.get('n_seeds', 5),
+            reference_offset=item.get('reference_offset', args.probe_first_offset),
         )
 
     if isinstance(payload, list):
@@ -452,7 +454,8 @@ def cmd_protocol_bootstrap(args):
             setting[key] = load_arm_records(setting[key])
         for key in ('F_singles', 'T_singles'):
             setting[key] = {pathway: load_arm_records(paths) for pathway, paths in setting[key].items()}
-    return evaluate_protocol_uncertainty(specs, n_draws=args.draws, seed=args.seed)
+    return evaluate_protocol_uncertainty(specs, n_draws=args.draws, seed=args.seed,
+                                         reference_offset=args.probe_first_offset)
 
 
 def cmd_design_summary(args):
@@ -466,8 +469,9 @@ def cmd_design_summary(args):
         nec = {key: arm['J'] - score for key, score in arm['T_singles'].items()}
         rel = {key: arm['J'] - score for key, score in arm['F_singles'].items()}
         offset = arm['T_all'] - arm['F_all']
-        plan = check_calibration_protocol(rel, offset, rec_singles={key: rel[key] - nec[key] for key in rel},
-                                          n_seeds=arm['n_seeds'])
+        recoveries = {key: rel[key] - nec[key] for key in rel}
+        plan = check_calibration_protocol(rel, offset, rec_singles=recoveries, n_seeds=arm['n_seeds'],
+                                          reference_offset=arm.get('reference_offset'))
         pairs = {frozenset(pair.split('+')): row for pair, row in data['table11_joint_removals'].get(name, {}).items()}
         recovered = set(plan['retrain_individually'])
         protocol_cost = {key: nec[key] if key in recovered else rel[key] - offset for key in rel}
@@ -483,13 +487,14 @@ def cmd_design_summary(args):
             protocol_joint_fits = int(bool(set(decisions) - recovered) or len(decisions) > 1)
         full_runs = (len(nec) + full_joint_fits) * n_seeds
         protocol_runs = plan['protocol_runs'] + protocol_joint_fits * n_seeds
-        skip_control = abs(plan['rec_probe'] - 0.20) > 0.08 + 1e-12
+        probe_first = check_calibration_protocol(rel, offset, rec_singles=recoveries, n_seeds=n_seeds,
+                                                 reference_offset=0.20)
         designs[name] = {
             'full_dropped': full, 'protocol_dropped': decisions,
             'matches_published_designs': full == [published['full_drop']] and decisions == [published['protocol_drop']],
             'full_runs_through_final_design': full_runs,
             'protocol_runs_through_final_design': protocol_runs,
-            'probe_first_runs_through_final_design': protocol_runs - n_seeds if skip_control else protocol_runs,
+            'probe_first_runs_through_final_design': probe_first['protocol_runs'] + protocol_joint_fits * n_seeds,
             'matches_published_runs': full_runs == published['full_runs'] and protocol_runs == published['protocol_runs'],
         }
         if pairs:
@@ -681,6 +686,7 @@ def parse_args():
     p_rec.add_argument('--threshold', type=float, default=0.15)
     p_rec.add_argument('--fixed-offset', type=float, default=None)
     p_rec.add_argument('--probe-threshold', type=float, default=0.08)
+    p_rec.add_argument('--probe-first-offset', type=float, help='Replay the optional early probe screen using a known offset')
     p_rec.add_argument('--borderline-low', type=float, default=0.10)
     p_rec.add_argument('--borderline-high', type=float, default=0.20)
 
@@ -717,6 +723,7 @@ def parse_args():
     p_vf.add_argument('--borderline-low', type=float, default=0.10)
     p_vf.add_argument('--borderline-high', type=float, default=0.20)
     p_vf.add_argument('--decision-threshold', type=float, default=0.15)
+    p_vf.add_argument('--probe-first-offset', type=float, help='Use an established prior offset to screen the probe')
 
     p_chk = sub.add_parser('protocol-check')
     p_chk.add_argument('--input-json', required=True)
@@ -730,6 +737,7 @@ def parse_args():
     p_protocol_boot.add_argument('--dialogue-arms-json', required=True)
     p_protocol_boot.add_argument('--draws', type=int, default=10000)
     p_protocol_boot.add_argument('--seed', type=int, default=42)
+    p_protocol_boot.add_argument('--probe-first-offset', type=float, help='Use an established prior offset in each draw')
 
     p_design = sub.add_parser('design-summary')
     p_design.add_argument('--input-json', default=str(REPO_ROOT / 'results' / 'table10_table12_designs.json'))

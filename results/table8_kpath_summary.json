@@ -3,14 +3,14 @@
     "J": 67.11,
     "F_singles": {
       "router": 66.64,
-      "experts": 66.84,
+      "experts": 66.85,
       "first_stage": 66.67,
-      "view_fusion": 66.73
+      "view_fusion": 66.72
     },
     "T_singles": {
       "router": 66.85,
-      "experts": 67.03,
-      "first_stage": 66.92,
+      "experts": 67.02,
+      "first_stage": 66.90,
       "view_fusion": 66.96
     },
     "F_all": 66.02,
@@ -30,9 +30,9 @@
     },
     "T_singles": {
       "router": 73.75,
-      "experts": 73.99,
+      "experts": 74.01,
       "first_stage": 73.81,
-      "view_fusion": 73.89
+      "view_fusion": 73.87
     },
     "F_all": 72.73,
     "T_all": 72.96,
@@ -45,15 +45,15 @@
     "J": 58.00,
     "F_singles": {
       "router": 57.46,
-      "experts": 57.71,
+      "experts": 57.72,
       "first_stage": 57.49,
-      "view_fusion": 57.57
+      "view_fusion": 57.56
     },
     "T_singles": {
       "router": 57.69,
       "experts": 57.92,
       "first_stage": 57.75,
-      "view_fusion": 57.81
+      "view_fusion": 57.80
     },
     "F_all": 56.72,
     "T_all": 56.93,

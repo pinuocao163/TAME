@@ -25,6 +25,14 @@
     "probe_threshold": 0.08,
     "borderline_band": [0.10, 0.20]
   },
+  "calibration_threshold_development": {
+    "split": "validation",
+    "settings": ["MELD-F", "IEMOCAP S5", "MELD-P cache", "IEMOCAP S5 cache", "M3ED", "MELD-F sparse", "IEMOCAP S5 sparse"],
+    "largest_control_error": 0.05,
+    "largest_probe_gap": 0.05,
+    "smallest_rival_predicted_gap": 0.11,
+    "held_fixed_for_subsequent_settings": true
+  },
   "exported_confusion_matrix_schema": "supplement/schema_confusion_matrix.json",
   "exported_subset_counts_schema": "supplement/schema_subset_counts.json",
   "expected_arm_export_layout": {

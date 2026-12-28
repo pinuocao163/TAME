@@ -19,7 +19,7 @@ This repository implements:
   - Feature extraction and fine-tuning for RoBERTa-Large, Chinese RoBERTa-wwm-ext, EmoBERTa, WavLM-Large, and CLIP ViT-L/14 (`scripts/extract_features.py`). The Qwen2.5-Omni-7B entry point supports Thinker feature extraction, frozen heads, LoRA, and greedy generative evaluation (`scripts/train_omni.py`).
   - Paired and crossed whole-dialogue/seed bootstrap CIs (10,000 draws) accepting either `*_dialogues.pk` files or exported `confusion_matrices.json` directly, Bonferroni correction ($m = 4$, 98.75\% CIs), non-inferiority testing ($\delta_{\text{NI}} = 0.15$), TOST equivalence testing ($\pm 0.10$ at 90\% CI), Table 7a reliability and keep/drop decision error reporting both fixed full-sample reference and paired per-draw retrained reference, subset contrasts with class-proportion-matched reweighted confusion matrices, and fixed-weight routing stability bounds (Appendix A.2).
 
-The release includes paper summaries and artifact export schemas. Recomputing the published confidence intervals, equivalence tests, and decision error rates requires the original dialogue-level records or fresh predictions from reruns. See [artifact availability and export](supplement/README.md).
+The probe threshold and borderline band were fixed on the validation scores of the seven bias settings and held constant for the test evaluations and 20 additional settings. Table 9a includes the two frozen-attention settings. The release includes paper summaries and artifact export schemas. Recomputing the published confidence intervals, equivalence tests, and decision error rates requires the original dialogue-level records or fresh predictions from reruns. See [artifact availability and export](supplement/README.md).
 
 ## Methodology Summary
 
@@ -55,7 +55,7 @@ If running the unfrozen RoBERTa text-encoder control (`--unfreeze-text-encoder`,
 │   ├── table1_table5_placements.json# Published placement results (Tables 1, 4, and 5)
 │   ├── table6_rq2_summary.json      # Full 8-row Table 2, Table 6, Table 7a point errors, and redundancy comparison
 │   ├── table8_kpath_summary.json    # Table 8 per-pathway results for frozen and unfrozen encoders
-│   └── table9_check_25_settings.json# Table 9a/b: all 25 check settings (15 accepted, 10 rejected) & K>=4 budget
+│   └── table9_check_27_settings.json# Table 9a/b: 27 check settings (17 accepted, 10 rejected) & K>=4 budget
 ├── scripts/
 │   ├── train.py                     # Unified training, validation selection, fixed-weight ablation, and --eval-valid CLI
 │   ├── evaluate.py                  # Bootstrap CIs, TOST/NI, structural-check, redundancy-compare, val-frozen-protocol, Table 2/7/8/9/10
@@ -200,7 +200,7 @@ python scripts/evaluate.py structural-check \
 python scripts/evaluate.py val-frozen-protocol --input-json val_test_split_protocol.json
 
 # Table 9a/b two-part calibration check, offset-source comparison, and failure-inclusive K>=4 budget
-python scripts/evaluate.py protocol-check --input-json results/table9_check_25_settings.json
+python scripts/evaluate.py protocol-check --input-json results/table9_check_27_settings.json
 
 # Subset contrasts (emotion shifts vs. stable; speaker switches vs. same) + class-matched CIs (Appendix C.3)
 python scripts/evaluate.py subsets --arms-json arms.json --weights-json weights.json
@@ -216,7 +216,7 @@ python scripts/train_omni.py head-summary --d-in 3584 --hidden-dim 256 --n-class
 python scripts/train_omni.py score-generative --predictions-json omni_preds.json
 
 # Generate Figures 3–5 (and optionally Figs. 6–8 with --seeds-json, --fig7-json, --fig8-json)
-python scripts/plot_figures.py --rq2-json results/table6_rq2_summary.json --out-dir results/figures
+python scripts/plot_figures.py --published --out-dir results/figures
 ```
 
 ## Reproducing Paper Experiments
@@ -256,6 +256,8 @@ python scripts/run_experiments.py --suite fourpath --dataset MELD \
 ```
 
 `--protocol valid` fixes the probe, check, borderline retrainings, and `keep` decisions on validation scores. With three or more pathways it also evaluates candidate joint removals and retrains the selected `final_design`. Add `--evaluate-test` to evaluate only that design after the validation report is written. `--protocol test` replays the test-score comparisons. Add `--probe-first-offset 0.20` to skip the control when probe recovery differs from the transferred offset by more than `0.08`.
+
+Table 9c reports 100 runs for the two-model check and 130 for full retraining. Including final design retraining in Table 10 raises the totals to 120 and 135. The separate probe-first comparison reports 90 and 110 runs at the respective stages.
 
 Run `scripts/evaluate.py design-summary` to replay the published choices and joint costs from Tables 10–12. The full `fourpath` and `sixpath` suites accept `--joint-pairs` for the paired removals in Table 11. Run the full matrix with `--eval-valid` and pass matching per-seed score JSONs to `scripts/evaluate.py val-frozen-protocol` to compare validation choices with held-out retraining. `scripts/evaluate.py protocol-bootstrap` uses dialogue-level files for the same arms. Use `J`, `F_all`, `T_all`, `F_singles`, and `T_singles` as arm keys per setting. The single-removal keys map pathway names to file lists. Set `encoder` to `frozen` or `unfrozen` for the bootstrap summary.
 

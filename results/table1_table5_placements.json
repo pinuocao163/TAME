@@ -71,7 +71,8 @@
         "R": 0.20,
         "delta_gate_minus_joint": 0.07,
         "E": 0.01,
-        "nec_experts_whole": -0.07
+        "nec_experts_whole": -0.07,
+        "nec_experts_whole_ci95": [-0.24, 0.09]
       },
       {
         "setting": "IEMOCAP S5, sparse MoE",
@@ -85,7 +86,8 @@
         "R": 0.19,
         "delta_gate_minus_joint": 0.13,
         "E": 0.04,
-        "nec_experts_whole": -0.13
+        "nec_experts_whole": -0.13,
+        "nec_experts_whole_ci95": [-0.33, 0.05]
       }
     ],
     "wavlm_clip_dynamic_single_utterance": [
@@ -101,7 +103,8 @@
         "R": 0.18,
         "delta_gate_minus_joint": -0.33,
         "E": -0.17,
-        "nec_experts_whole": 0.33
+        "nec_experts_whole": 0.33,
+        "nec_experts_whole_ci95": [0.14, 0.50]
       },
       {
         "setting": "IEMOCAP S5 (context-free experts)",
@@ -115,7 +118,8 @@
         "R": 0.19,
         "delta_gate_minus_joint": -0.52,
         "E": -0.20,
-        "nec_experts_whole": 0.52
+        "nec_experts_whole": 0.52,
+        "nec_experts_whole_ci95": [0.30, 0.72]
       }
     ],
     "wavlm_clip_dynamic_same_turn_attention": [
@@ -183,15 +187,18 @@
       "SURE": {"IEMOCAP": [72.04, 0.16], "MELD-P": [66.31, 0.13]}
     },
     "sdt_cached_heads": {
-      "Plain MoE (GATE)": {"IEMOCAP": 70.24, "MELD-P": 64.88},
-      "Single dense FFN": {"IEMOCAP": 71.38, "MELD-P": 65.79},
-      "Two dense paths": {"IEMOCAP": 71.96, "MELD-P": 66.19},
+      "Plain MoE (GATE)": {"IEMOCAP": [70.24, 0.18], "MELD-P": [64.88, 0.15]},
+      "Single dense FFN": {"IEMOCAP": [71.38, 0.15], "MELD-P": [65.79, 0.13]},
+      "Two dense paths": {"IEMOCAP": [71.96, 0.14], "MELD-P": [66.19, 0.12]},
       "TAMED": {"IEMOCAP": [72.63, 0.12], "MELD-P": [66.68, 0.10]}
     },
     "wavlm_clip": {
       "SURE rerun": {"IEMOCAP": [73.04, 0.17], "MELD-F": [67.31, 0.14]},
-      "Two dense paths": {"IEMOCAP": [73.64, 0.15], "MELD-F": 66.77},
-      "TAMED": {"IEMOCAP": [74.26, 0.12], "MELD-F": [67.23, 0.12], "MELD-P": 67.32}
+      "Two dense paths": {"IEMOCAP": [73.64, 0.15], "MELD-F": [66.77, 0.13]},
+      "TAMED": {"IEMOCAP": [74.26, 0.12], "MELD-F": [67.23, 0.12], "MELD-P": [67.32, 0.11]}
+    },
+    "published_external": {
+      "SURE": {"IEMOCAP": 74.80, "MELD-F": 67.36, "n_runs": 10, "sd": null}
     }
   }
 }

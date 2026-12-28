@@ -189,13 +189,17 @@
     "corpus": "DailyDialog",
     "Rec_a": 0.14,
     "Rec_b": 0.09,
-    "Rec_ab": 0.10
+    "Rec_ab": 0.10,
+    "Rel": {"a": 0.38, "b": 0.17, "ab": 0.54},
+    "Nec": {"a": 0.24, "b": 0.08, "ab": 0.44}
   },
   "EmoryNLP": {
     "group": "new_corpora",
     "corpus": "EmoryNLP",
     "Rec_a": 0.33,
     "Rec_b": 0.25,
-    "Rec_ab": 0.28
+    "Rec_ab": 0.28,
+    "Rel": {"a": 0.59, "b": 0.33, "ab": 0.89},
+    "Nec": {"a": 0.26, "b": 0.08, "ab": 0.61}
   }
 }
