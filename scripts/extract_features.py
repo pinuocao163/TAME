@@ -1,8 +1,9 @@
 """Feature extraction and text-encoder fine-tuning script (Appendix B.1 & configs/encoders.json).
 
 Supports:
-  - roberta: Fine-tune RoBERTa-Large (128 tokens, unweighted CE, AdamW lr=2e-5, batch=16, 3 epochs)
-    or Chinese RoBERTa-wwm-ext on single training turns per fold/seed and export frozen CLS features.
+  - roberta: Fine-tune RoBERTa-Large on single training turns per fold and seed,
+    then export frozen CLS features (128 tokens, AdamW lr=2e-5, batch=16, 3 epochs).
+  - chinese_roberta: Export frozen Chinese RoBERTa-wwm-ext CLS features for M3ED.
   - emoberta: Fine-tune EmoBERTa with speaker markers and up to 3 turns per side (256 tokens,
     AdamW lr=1e-5, batch=16, 3 epochs) and export frozen CLS features (Figure 7a).
   - wavlm: Average frozen WavLM-Large layer-24 hidden states over time (1024-d, 16 kHz).
@@ -79,18 +80,14 @@ def _finetune_and_extract_text(args, spec):
     device = torch.device('cuda' if (torch.cuda.is_available() and not args.no_cuda) else 'cpu')
     model_name = args.model_name or spec['model_name']
     max_length = args.max_length or int(spec['max_length'])
-    lr = args.lr if args.lr is not None else float(spec['lr'])
     batch_size = args.batch_size or int(spec['batch_size'])
-    epochs = args.epochs or int(spec['epochs'])
     target_layer = int(spec.get('layer', -1))
+    frozen = args.frozen or spec.get('frozen', False)
+    if not frozen and args.n_classes is None:
+        raise ValueError('Fine-tuning requires --n-classes')
 
     with open(args.dialogues_json, 'r', encoding='utf-8') as f:
         meta = json.load(f)
-
-    tokenizer = AutoTokenizer.from_pretrained(model_name)
-    encoder = AutoModel.from_pretrained(model_name).to(device)
-    hidden_size = int(encoder.config.hidden_size)
-    head = nn.Linear(hidden_size, int(args.n_classes)).to(device)
 
     train_texts, train_labels = [], []
     all_dlg_texts = {}
@@ -100,19 +97,27 @@ def _finetune_and_extract_text(args, spec):
     for dlg in meta['dialogues']:
         vid = str(dlg['dialogue_id'])
         utts = [str(u['text']) for u in dlg['utterances']]
-        spks = [str(u.get('speaker', 'S0')) for u in dlg['utterances']]
-        labs = [int(u['label']) for u in dlg['utterances']]
-        texts = build_emoberta_window_texts(utts, spks, ctx_turns) if is_emoberta else utts
+        texts = utts
+        if is_emoberta:
+            spks = [str(u.get('speaker', 'S0')) for u in dlg['utterances']]
+            texts = build_emoberta_window_texts(utts, spks, ctx_turns)
         all_dlg_texts[vid] = texts
-        if dlg.get('split') == 'train':
+        if not frozen and dlg.get('split') == 'train':
             train_texts.extend(texts)
-            train_labels.extend(labs)
+            train_labels.extend(int(u['label']) for u in dlg['utterances'])
 
-    if not args.frozen and not train_texts:
+    if not frozen and not train_texts:
         raise ValueError('Fine-tuning requires dialogues marked with split="train"')
-    if not args.frozen:
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    encoder = AutoModel.from_pretrained(model_name).to(device)
+    hidden_size = int(encoder.config.hidden_size)
+
+    if not frozen:
+        head = nn.Linear(hidden_size, args.n_classes).to(device)
         ds = _UtteranceTextDataset(train_texts, train_labels)
         loader = DataLoader(ds, batch_size=batch_size, shuffle=True)
+        lr = args.lr if args.lr is not None else float(spec['lr'])
+        epochs = args.epochs or int(spec['epochs'])
         opt = torch.optim.AdamW(list(encoder.parameters()) + list(head.parameters()), lr=lr)
         ce = nn.CrossEntropyLoss()
         encoder.train()
@@ -179,6 +184,9 @@ def _extract_wavlm(args, spec):
     target_layer = int(spec.get('layer', 24))
     model = AutoModel.from_pretrained(model_name).to(device).eval()
     dim = int(model.config.hidden_size)
+    min_samples = 1
+    for kernel, stride in reversed(list(zip(model.config.conv_kernel, model.config.conv_stride))):
+        min_samples = (min_samples - 1) * stride + kernel
     with open(args.manifest_json, 'r', encoding='utf-8') as f:
         manifest = json.load(f)
 
@@ -198,6 +206,8 @@ def _extract_wavlm(args, spec):
                         wav = wav.mean(dim=0, keepdim=True)
                     if sr != target_sr:
                         wav = torchaudio.functional.resample(wav, sr, target_sr)
+                    if wav.size(-1) < min_samples or not torch.isfinite(wav).all():
+                        raise ValueError('Audio is too short or contains invalid samples')
                 except (OSError, RuntimeError, ValueError):
                     corrupt += 1
                     rows.append(np.zeros(dim, dtype=np.float32))
@@ -282,7 +292,9 @@ def _extract_clip(args, spec):
                 )
                 vision_out = model.vision_model(pixel_values=inputs['pixel_values'].to(device))
                 cls_tokens = model.visual_projection(vision_out.pooler_output)
-                rows.append(cls_tokens.mean(dim=0).cpu().numpy().astype(np.float32))
+                # Missing frames in an aligned M3ED segment contribute zero vectors.
+                frame_count = len(frame_indices) if timestamps is not None else len(pil_frames)
+                rows.append((cls_tokens.sum(dim=0) / frame_count).cpu().numpy().astype(np.float32))
             extracted[str(vid)] = np.asarray(rows, dtype=np.float32).reshape(-1, dim)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -298,7 +310,7 @@ def parse_args():
     for name in ('roberta', 'chinese_roberta', 'emoberta'):
         p = sub.add_parser(name)
         p.add_argument('--dialogues-json', required=True)
-        p.add_argument('--n-classes', type=int, required=True)
+        p.add_argument('--n-classes', type=int, help='Number of classes when fine-tuning')
         p.add_argument('--out', required=True)
         p.add_argument('--model-name', default=None)
         p.add_argument('--max-length', type=int, default=None)

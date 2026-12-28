@@ -26,11 +26,8 @@
     "pooling": "cls",
     "dim": 768,
     "max_length": 128,
-    "optimizer": "AdamW",
-    "lr": 2e-5,
     "batch_size": 16,
-    "epochs": 3,
-    "loss": "unweighted_ce"
+    "frozen": true
   },
   "wavlm_large": {
     "model_name": "microsoft/wavlm-large",

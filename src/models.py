@@ -64,6 +64,9 @@ class MaskedEvidentialLoss(nn.Module):
         return (log_norm + log_norm_uniform + digamma_term).squeeze(-1)
 
     def forward(self, alpha, target, mask):
+        valid = mask.reshape(-1).bool()
+        alpha = alpha[valid]
+        target = target[valid]
         num_classes = alpha.size(-1)
         target_one_hot = F.one_hot(target, num_classes=num_classes).to(alpha.dtype)
         strength = alpha.sum(dim=-1, keepdim=True)
@@ -72,8 +75,7 @@ class MaskedEvidentialLoss(nn.Module):
         variance = (alpha * (strength - alpha) / (strength.pow(2) * (strength + 1.0))).sum(dim=-1)
         adjusted_alpha = target_one_hot + (1.0 - target_one_hot) * alpha
         kl = self._kl_to_uniform(adjusted_alpha)
-        valid = mask.view(-1).to(alpha.dtype)
-        return ((fit + variance + self.kl_weight * kl) * valid).sum() / valid.sum().clamp_min(1.0)
+        return (fit + variance + self.kl_weight * kl).sum() / valid.sum().clamp_min(1)
 
 
 class MaskedNLLLoss(nn.Module):
@@ -83,11 +85,13 @@ class MaskedNLLLoss(nn.Module):
         self.loss = nn.NLLLoss(weight=weight, reduction='sum')
 
     def forward(self, pred, target, mask):
-        mask_ = mask.view(-1, 1)
+        valid = mask.reshape(-1).bool()
+        target = target[valid]
+        loss = self.loss(pred[valid], target)
         if self.weight is None:
-            return self.loss(pred * mask_, target) / torch.sum(mask).clamp_min(1.0)
-        denom = torch.sum(self.weight[target] * mask_.reshape(-1)).clamp_min(torch.finfo(pred.dtype).tiny)
-        return self.loss(pred * mask_, target) / denom
+            return loss / valid.sum().clamp_min(1)
+        denom = self.weight[target].sum().clamp_min(torch.finfo(pred.dtype).tiny)
+        return loss / denom
 
 
 def gelu(x):
@@ -1152,6 +1156,8 @@ class MultimodalGatedFusion(nn.Module):
 class TAMEDModel(nn.Module):
     """TAMED: Topology-Aware Mixture of Experts for Dialogue (Section 3 & Appendix A.1)."""
 
+    _version = 2
+
     def __init__(
         self,
         dataset,
@@ -1309,6 +1315,18 @@ class TAMEDModel(nn.Module):
         self.v_output_layer = nn.Sequential(nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden_dim, n_classes))
         self.all_output_layer = nn.Linear(hidden_dim, n_classes)
 
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
+                              missing_keys, unexpected_keys, error_msgs):
+        if local_metadata.get('version', 1) < 2:
+            # Older checkpoints concatenated the self branch first for audio and video.
+            for view, source_order in (('a', (1, 0, 2)), ('v', (1, 2, 0))):
+                key = f'{prefix}features_reduce_{view}.weight'
+                if key in state_dict:
+                    blocks = state_dict[key].chunk(3, dim=1)
+                    state_dict[key] = torch.cat([blocks[i] for i in source_order], dim=1)
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, strict,
+                                      missing_keys, unexpected_keys, error_msgs)
+
     def freeze_attention_stages(self):
         for mod in (self.textf_input, self.acouf_input, self.visuf_input, self.speaker_embeddings):
             for p in mod.parameters():
@@ -1417,9 +1435,8 @@ class TAMEDModel(nn.Module):
         a_v_out = self.a_v_gate(a_v_out, spk_idx=spk_idx, valid_mask=valid_mask, bias_spk_idx=bias_spk_idx)
 
         t_transformer_out = self.features_reduce_t(torch.cat([t_t_out, a_t_out, v_t_out], dim=-1))
-        # Preserve the learned projection's channel layout in existing checkpoints.
-        a_transformer_out = self.features_reduce_a(torch.cat([a_a_out, t_a_out, v_a_out], dim=-1))
-        v_transformer_out = self.features_reduce_v(torch.cat([v_v_out, t_v_out, a_v_out], dim=-1))
+        a_transformer_out = self.features_reduce_a(torch.cat([t_a_out, a_a_out, v_a_out], dim=-1))
+        v_transformer_out = self.features_reduce_v(torch.cat([t_v_out, a_v_out, v_v_out], dim=-1))
 
         all_transformer_out = self.last_gate(
             t_transformer_out,

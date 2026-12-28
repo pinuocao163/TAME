@@ -540,7 +540,7 @@ def cmd_design_summary(args):
     act_proto_drop, act_proto_steps = select_removal_set(
         act_protocol_cost,
         lambda pair: act_pairs[pair]['Rel'] - offset if act_plan['accepted'] else act_pairs[pair]['Nec'],
-        skip_by_single_sum=True,
+        skip_by_single_sum=not act_plan['accepted'],
     )
     act_full_joint_fits = sum(len(step['candidate']) > 1 and 'reason' not in step for step in act_full_steps)
     act_proto_final_fits = int(bool(set(act_proto_drop) - act_recovered) or len(act_proto_drop) > 1)

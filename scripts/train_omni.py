@@ -260,8 +260,11 @@ def cmd_run(args):
     criterion = MaskedNLLLoss()
     batch_size = int(settings['batch_size'])
     train = DataLoader(splits['train'], batch_size=batch_size, shuffle=True, collate_fn=list)
-    optimizer_class = torch.optim.AdamW if args.cmd == 'lora' else torch.optim.Adam
-    optimizer = optimizer_class((param for param in model.parameters() if param.requires_grad), lr=float(settings['lr']))
+    parameters = (param for param in model.parameters() if param.requires_grad)
+    if args.cmd == 'lora':
+        optimizer = torch.optim.AdamW(parameters, lr=float(settings['lr']))
+    else:
+        optimizer = torch.optim.Adam(parameters, lr=float(settings['lr']), weight_decay=1e-5)
     steps = int(settings['epochs']) * len(train)
     warmup = math.ceil(steps * float(settings['warmup_ratio']))
     scheduler = None

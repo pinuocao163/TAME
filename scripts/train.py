@@ -837,6 +837,8 @@ def main():
         raise ValueError('--valid-only is incompatible with --track-optimistic-test')
     if args.eval_only and not args.load_ckpt:
         raise ValueError('--eval-only requires --load-ckpt')
+    if args.valid_only and (args.track_optimistic_test or args.speaker_probe):
+        raise ValueError('--valid-only cannot be combined with diagnostics that score the test split')
     if args.freeze_attn and not args.load_ckpt:
         raise ValueError('--freeze-attn requires a trained attention checkpoint via --load-ckpt')
     cfg = load_config(args.config)
@@ -848,6 +850,9 @@ def main():
 
     train_loader, valid_loader, test_loader = build_loaders(args, ds_cfg)
     model = build_model(args, ds_cfg).to(device)
+    if isinstance(train_loader.sampler, SubsetRandomSampler):
+        # Pair dialogue order after initialization, independently of later model draws.
+        train_loader.sampler.generator = torch.Generator().set_state(torch.get_rng_state())
 
     if args.load_ckpt:
         load_checkpoint_into_model(model, args.load_ckpt, args.freeze_attn, args.eval_only, device)

@@ -33,6 +33,8 @@ Raw datasets and pre-extracted feature binaries are not bundled in this reposito
 
 Exact backbone identifiers, layers, pooling rules, and fine-tuning hyperparameters for RoBERTa-Large, Chinese RoBERTa-wwm-ext, WavLM-Large, CLIP ViT-L/14, EmoBERTa, and Qwen2.5-Omni-7B are recorded in `configs/encoders.json` and Appendix B.1 of the paper.
 
+Use `extract_features.py chinese_roberta --dialogues-json m3ed.json --out m3ed_text.pt` for the frozen M3ED text features. The extraction reads the text and dialogue IDs from the metadata.
+
 To extract CLIP features from M3ED broadcast files, put `video_path` and `video_duration` on each dialogue in the metadata. Each utterance needs its `utt_id` and start and end times in seconds. The manifest keeps utterance order and uses the paper's 0.10 s tolerance and 1 fps sampling. Unavailable frames produce zero feature rows.
 
 ```bash

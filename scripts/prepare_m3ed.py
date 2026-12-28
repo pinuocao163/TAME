@@ -144,6 +144,8 @@ def build_m3ed_pickle(
     for dlg in meta['dialogues']:
         vid = str(dlg['dialogue_id'])
         series = str(dlg['series_id'])
+        if vid in series_map:
+            raise ValueError(f'Duplicate M3ED dialogue ID {vid!r}')
         series_to_dlgs.setdefault(series, []).append(vid)
         series_map[vid] = series
 

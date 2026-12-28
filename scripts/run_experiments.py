@@ -390,10 +390,12 @@ def multi_path_commands(args, seeds, suite):
         if args.joint_pairs:
             if suite == 'fourpath' and dataset in ('MELD', 'IEMOCAP'):
                 pairs = combinations(pathways, 2)
+            elif suite == 'fourpath' and dataset == 'M3ED':
+                pairs = [('experts', 'view_fusion')]
             elif suite == 'sixpath' and dataset == 'MELD':
                 pairs = [('experts', 'first_stage_av')]
             else:
-                raise ValueError('Table 11 pairs use MELD or IEMOCAP fourpath, or MELD sixpath')
+                raise ValueError('Table 11 pairs require a supported fourpath or sixpath setting')
             for pair in pairs:
                 full_matrix.extend((arm(seed, set(pair), fixed=True), arm(seed, set(pair))))
     return pathways, intact, fixed, retrained, full_matrix, arm
@@ -483,7 +485,7 @@ def run_calibrated_suite(args, seeds, defaults):
         return baseline - ablated - rec_all
 
     dropped, steps = select_removal_set(single_costs, joint_cost, defaults['decision_threshold'],
-                                        skip_by_single_sum=True)
+                                        skip_by_single_sum=not plan['accepted'])
     final_score, final_commands = baseline, intact
     extra_models = 0
     if len(dropped) == 1:
@@ -699,7 +701,8 @@ def parse_args():
     parser.add_argument('--fifteen-seeds', action='store_true')
     parser.add_argument('--no-cuda', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--protocol', choices=('valid', 'test'), help='Run the two-part check using scores from this split')
+    parser.add_argument('--protocol', choices=('valid', 'test'),
+                        help='Use validation for design selection, or test for the retrospective comparison')
     parser.add_argument('--eval-valid', action='store_true', help='Record validation scores alongside test scores in the full matrix')
     parser.add_argument('--evaluate-test', action='store_true', help='Score the final validation-selected design on the test split')
     prior = parser.add_mutually_exclusive_group()
@@ -758,7 +761,7 @@ def main():
     if args.protocol:
         if args.suite not in ('rq2', 'fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts'):
             raise ValueError('--protocol applies to rq2, fourpath, fourpath_unfrozen, sixpath and dialogue_acts')
-        if args.probe_first_offset is None and not args.no_corpus_prior:
+        if args.probe_first_offset is None and not args.no_corpus_prior and args.suite != 'rq2':
             args.probe_first_offset = cfg['defaults'].get('bias_probe_priors', {}).get(args.dataset)
         if args.dry_run:
             pathways, intact, fixed, retrained, _, _ = multi_path_commands(args, seeds, args.suite)
