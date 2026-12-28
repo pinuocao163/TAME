@@ -205,6 +205,9 @@ python scripts/evaluate.py protocol-check --input-json results/table9_check_27_s
 # Subset contrasts (emotion shifts vs. stable; speaker switches vs. same) + class-matched CIs (Appendix C.3)
 python scripts/evaluate.py subsets --arms-json arms.json --weights-json weights.json
 
+# Leave out each held-out dialogue in turn and recompute R (Appendix B.2)
+python scripts/evaluate.py loo --arms-json placement_dialogue_arms.json --weights-json router_contrast.json
+
 # Single-seed vs. 5-seed control calibration error (Appendix D.2)
 python scripts/evaluate.py single-seed --input-json rq2_per_seed.json
 
@@ -255,7 +258,9 @@ python scripts/run_experiments.py --suite fourpath --dataset MELD \
   --output-dir results/meld_fourpath
 ```
 
-`--protocol valid` fixes the probe, check, borderline retrainings, and `keep` decisions on validation scores. With three or more pathways it also evaluates candidate joint removals and retrains the selected `final_design`. Add `--evaluate-test` to evaluate only that design after the validation report is written. `--protocol test` replays the test-score comparisons. Add `--probe-first-offset 0.20` to skip the control when probe recovery differs from the transferred offset by more than `0.08`.
+For the leave-one-out check of $R$, use `{"J_phi": 1, "J_zero": -1, "I_phi": -1, "I_zero": 1}` as `router_contrast.json` and use the same arm names in the file mapping arms to dialogue records. For M3ED, pass `--group-json` with the dialogue-to-series mapping from preprocessing to leave out one entire test series at a time.
+
+`--protocol valid` fixes the probe, check, borderline retrainings, and `keep` decisions on validation scores. It then evaluates candidate joint removals and fits the selected `final_design`, reusing any matching model already trained. Add `--evaluate-test` to evaluate only that design after the validation report is written. `--protocol test` replays the test-score comparisons. Add `--probe-first-offset 0.20` to skip the control when probe recovery differs from the transferred offset by more than `0.08`.
 
 Table 9c reports 100 runs for the two-model check and 130 for full retraining. Including final design retraining in Table 10 raises the totals to 120 and 135. The separate probe-first comparison reports 90 and 110 runs at the respective stages.
 

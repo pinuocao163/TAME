@@ -14,10 +14,16 @@
         "delta_joint_minus_input_ci95": [0.15, 0.51],
         "R": 0.27,
         "R_ci95": [0.13, 0.41],
+        "R_crossed_ci95": [0.12, 0.42],
         "delta_gate_minus_joint": 0.12,
         "delta_gate_minus_joint_ci95": [-0.05, 0.30],
         "E": 0.02,
         "E_ci95": [-0.11, 0.15],
+        "E_crossed_ci95": [-0.12, 0.16],
+        "delta_phi": 0.45,
+        "delta_phi_ci95": [0.26, 0.65],
+        "delta_int": 0.29,
+        "delta_int_ci95": [0.14, 0.45],
         "nec_experts_whole": -0.12,
         "nec_experts_whole_ci95": [-0.30, 0.05]
       },
@@ -33,10 +39,16 @@
         "delta_joint_minus_input_ci95": [0.18, 0.59],
         "R": 0.25,
         "R_ci95": [0.10, 0.41],
+        "R_crossed_ci95": [0.09, 0.41],
         "delta_gate_minus_joint": 0.17,
         "delta_gate_minus_joint_ci95": [-0.02, 0.36],
         "E": 0.07,
         "E_ci95": [-0.07, 0.22],
+        "E_crossed_ci95": [-0.08, 0.22],
+        "delta_phi": 0.55,
+        "delta_phi_ci95": [0.34, 0.73],
+        "delta_int": 0.32,
+        "delta_int_ci95": [0.16, 0.49],
         "nec_experts_whole": -0.17,
         "nec_experts_whole_ci95": [-0.36, 0.02]
       },
@@ -52,10 +64,16 @@
         "delta_joint_minus_input_ci95": [0.15, 0.58],
         "R": 0.26,
         "R_ci95": [0.10, 0.43],
+        "R_crossed_ci95": [0.09, 0.44],
         "delta_gate_minus_joint": 0.14,
         "delta_gate_minus_joint_ci95": [-0.06, 0.34],
         "E": 0.05,
         "E_ci95": [-0.10, 0.20],
+        "E_crossed_ci95": [-0.11, 0.21],
+        "delta_phi": 0.50,
+        "delta_phi_ci95": [0.28, 0.73],
+        "delta_int": 0.31,
+        "delta_int_ci95": [0.14, 0.49],
         "nec_experts_whole": -0.14,
         "nec_experts_whole_ci95": [-0.34, 0.06]
       },
@@ -187,15 +205,15 @@
       "SURE": {"IEMOCAP": [72.04, 0.16], "MELD-P": [66.31, 0.13]}
     },
     "sdt_cached_heads": {
-      "Plain MoE (GATE)": {"IEMOCAP": [70.24, 0.18], "MELD-P": [64.88, 0.15]},
-      "Single dense FFN": {"IEMOCAP": [71.38, 0.15], "MELD-P": [65.79, 0.13]},
-      "Two dense paths": {"IEMOCAP": [71.96, 0.14], "MELD-P": [66.19, 0.12]},
+      "Plain MoE (GATE)": {"IEMOCAP": [70.24, null], "MELD-P": [64.88, null]},
+      "Single dense FFN": {"IEMOCAP": [71.38, null], "MELD-P": [65.79, null]},
+      "Two dense paths": {"IEMOCAP": [71.96, null], "MELD-P": [66.19, null]},
       "TAMED": {"IEMOCAP": [72.63, 0.12], "MELD-P": [66.68, 0.10]}
     },
     "wavlm_clip": {
       "SURE rerun": {"IEMOCAP": [73.04, 0.17], "MELD-F": [67.31, 0.14]},
-      "Two dense paths": {"IEMOCAP": [73.64, 0.15], "MELD-F": [66.77, 0.13]},
-      "TAMED": {"IEMOCAP": [74.26, 0.12], "MELD-F": [67.23, 0.12], "MELD-P": [67.32, 0.11]}
+      "Two dense paths": {"IEMOCAP": [73.64, 0.15], "MELD-F": [66.77, null]},
+      "TAMED": {"IEMOCAP": [74.26, 0.12], "MELD-F": [67.23, 0.12], "MELD-P": [67.32, null]}
     },
     "published_external": {
       "SURE": {"IEMOCAP": 74.80, "MELD-F": 67.36, "n_runs": 10, "sd": null}

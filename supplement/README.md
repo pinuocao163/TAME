@@ -34,4 +34,4 @@ python scripts/evaluate.py compare \
   --ni-margin 0.15
 ```
 
-`scripts/evaluate.py subsets` accepts raw dialogue pickles or exports that include `subset_confusion_matrices`. Aggregate `subset_counts.json` alone provides the number of turns in each subset. The export contains counts, with no transcripts, media, or turn-level speaker sequences.
+`scripts/evaluate.py subsets` accepts raw dialogue pickles or exports that include `subset_confusion_matrices`. `subset_counts.json` stores the corpus totals separately for each seed. The export contains counts, with no transcripts, media, or turn-level speaker sequences.

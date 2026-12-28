@@ -1,5 +1,5 @@
 {
-  "description": "Aggregate subset support from the first seed file. For subset W-F1 and intervals use per-dialogue subset_confusion_matrices in confusion_matrices.json.",
+  "description": "Example aggregate subset support for seed 42. subset_counts repeats the first seed's counts for compatibility. For subset W-F1 and intervals use per-dialogue subset_confusion_matrices in confusion_matrices.json.",
   "subset_counts": {
     "total_dialogues": 0,
     "total_turns": 0,
@@ -7,5 +7,15 @@
     "speaker_same": 0,
     "emotion_shift": 0,
     "emotion_stable": 0
+  },
+  "subset_counts_by_seed": {
+    "42": {
+      "total_dialogues": 0,
+      "total_turns": 0,
+      "speaker_switch": 0,
+      "speaker_same": 0,
+      "emotion_shift": 0,
+      "emotion_stable": 0
+    }
   }
 }

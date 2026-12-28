@@ -935,7 +935,7 @@ def evaluate_validation_frozen_protocol(
         else:
             cost = val_proto['calibrated_control'][k]
             source = 'calibrated_control'
-        val_rows[k] = {'necessity_estimate': cost, 'source': source, 'keep': cost >= decision_threshold}
+        val_rows[k] = {'necessity_estimate': cost, 'source': source, 'keep': cost >= decision_threshold - 1e-12}
 
     test_rows = {}
     non_retrained_errs = []
@@ -950,7 +950,8 @@ def evaluate_validation_frozen_protocol(
             est_k = rel_k - float(test_rec_all)
             source = 'calibrated_control'
             non_retrained_errs.append(abs(est_k - nec_k))
-        wrong = val_rows[k]['keep'] != (nec_k >= decision_threshold)
+        test_keep = nec_k >= decision_threshold - 1e-12
+        wrong = val_rows[k]['keep'] != test_keep
         final_wrong += int(wrong)
         test_rows[k] = {
             'source': source,
@@ -959,7 +960,7 @@ def evaluate_validation_frozen_protocol(
             'final_estimate': float(est_k),
             'abs_err': float(abs(est_k - nec_k)),
             'validation_keep': val_rows[k]['keep'],
-            'test_retraining_keep': nec_k >= decision_threshold,
+            'test_retraining_keep': test_keep,
             'wrong_decision': bool(wrong),
         }
 

@@ -8,6 +8,7 @@ This directory holds published point summaries and selected reported intervals f
 | --- | --- | --- |
 | `table1_table5_placements.json` | Tables 1, 4, and 5 (placement scores, $R$, $E$, $J - \mathrm{GATE}$, prior systems) | — |
 | `table6_rq2_summary.json` | All 8 rows of Table 2 (with `--kpath-json`), Table 6, Table 7a point errors, redundancy comparison ($O_F$ vs. $\hat{O}_{\text{all}}$ vs. $\hat{O}_{\text{probe}}$), Figs. 3–5 | `python scripts/evaluate.py recovery-accounts --input-json results/table6_rq2_summary.json --kpath-json results/table8_kpath_summary.json` |
+| `table7_reliability_equivalence.json` | Published Table 7 decision probabilities and 90% equivalence intervals | `python -m json.tool results/table7_reliability_equivalence.json` |
 | `table8_kpath_summary.json` | Table 8 frozen and unfrozen encoders, ranking pairs (`32/33`), and Table 9c decision-rule comparison | `python scripts/evaluate.py recovery-accounts --kpath-json results/table8_kpath_summary.json` |
 | `table9_check_27_settings.json` | Table 9a (27 settings: 17 accepted, 10 rejected), Table 9b (offset sources on non-probe pathways), accepted $K \ge 4$ summary, failure-inclusive budget | `python scripts/evaluate.py protocol-check --input-json results/table9_check_27_settings.json` |
 | `table10_table12_designs.json` | Table 10 final designs, Table 11 joint removals, Table 12 dialogue acts, and reported validation and bootstrap totals from Appendix D.3 | `python scripts/evaluate.py design-summary` |
@@ -36,6 +37,7 @@ python scripts/evaluate.py export \
               results/iemocap/IEMOCAP_tamed_gate_dynamic_both_s44_dialogues.pk \
               results/iemocap/IEMOCAP_tamed_gate_dynamic_both_s45_dialogues.pk \
               results/iemocap/IEMOCAP_tamed_gate_dynamic_both_s46_dialogues.pk \
+  --seeds 42 43 44 45 46 \
   --n-classes 6 \
   --out-dir results/exported/IEMOCAP_S5/GATE
 ```

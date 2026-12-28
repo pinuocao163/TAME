@@ -56,19 +56,11 @@ def load_dialogue_file(path):
 def export_confusion_matrices(dialogue_paths, n_classes, out_dir, seeds=None):
     if seeds is None:
         seeds = range(len(dialogue_paths))
-    if len(seeds) != len(dialogue_paths) or len(set(seeds)) != len(seeds):
+    if not dialogue_paths or len(seeds) != len(dialogue_paths) or len(set(seeds)) != len(seeds):
         raise ValueError('Provide one unique seed per dialogue file, in the same order')
     os.makedirs(out_dir, exist_ok=True)
     seed_cms = {}
-    subset_counts = {
-        'total_dialogues': 0,
-        'total_turns': 0,
-        'speaker_switch': 0,
-        'speaker_same': 0,
-        'emotion_shift': 0,
-        'emotion_stable': 0,
-    }
-
+    counts_by_seed = {}
     subsets = ('speaker_switch', 'speaker_same', 'emotion_shift', 'emotion_stable')
 
     def confusion(rec):
@@ -79,7 +71,7 @@ def export_confusion_matrices(dialogue_paths, n_classes, out_dir, seeds=None):
         np.add.at(cm, (np.asarray(y, dtype=int), np.asarray(p, dtype=int)), 1)
         return cm
 
-    for s_idx, (seed, path) in enumerate(zip(seeds, dialogue_paths)):
+    for seed, path in zip(seeds, dialogue_paths):
         records = load_dialogue_file(path)
         per_dlg, per_dlg_subsets = {}, {}
         for rec in records:
@@ -88,26 +80,27 @@ def export_confusion_matrices(dialogue_paths, n_classes, out_dir, seeds=None):
                 raise ValueError(f'Duplicate ID or misaligned speaker sequence: {key!r}')
             per_dlg[key] = confusion(rec).tolist()
             per_dlg_subsets[key] = {}
-            if s_idx == 0:
-                subset_counts['total_dialogues'] += 1
-                subset_counts['total_turns'] += len(rec['labels'])
+        counts = {'total_dialogues': len(records), 'total_turns': sum(len(rec['labels']) for rec in records)}
         for subset in subsets:
+            counts[subset] = 0
             for rec in filter_dialogue_subset(records, subset):
                 cm = confusion(rec)
                 per_dlg_subsets[str(rec['id'])][subset] = cm.tolist()
-                if s_idx == 0:
-                    subset_counts[subset] += int(cm.sum())
+                counts[subset] += int(cm.sum())
+        counts_by_seed[str(seed)] = counts
         seed_cms[str(seed)] = {
             'source': os.path.basename(path), 'confusion_matrices': per_dlg,
             'subset_confusion_matrices': per_dlg_subsets,
         }
 
     cm_payload = {'n_classes': n_classes, 'seeds': seed_cms}
+    subset_counts = next(iter(counts_by_seed.values()))
+    counts_payload = {'subset_counts': subset_counts, 'subset_counts_by_seed': counts_by_seed}
     with open(os.path.join(out_dir, 'confusion_matrices.json'), 'w', encoding='utf-8') as f:
         json.dump(cm_payload, f, indent=2)
     with open(os.path.join(out_dir, 'subset_counts.json'), 'w', encoding='utf-8') as f:
-        json.dump({'subset_counts': subset_counts}, f, indent=2)
-    return {'out_dir': out_dir, 'n_seeds': len(dialogue_paths), 'subset_counts': subset_counts}
+        json.dump(counts_payload, f, indent=2)
+    return {'out_dir': out_dir, 'n_seeds': len(dialogue_paths), **counts_payload}
 
 
 def cmd_compare(args):
@@ -128,12 +121,18 @@ def cmd_compare(args):
     return out
 
 
-def cmd_compare_contrast(args):
-    with open(args.arms_json, 'r', encoding='utf-8') as f:
+def load_contrast(arms_json, weights_json):
+    with open(arms_json, 'r', encoding='utf-8') as f:
         arm_paths = json.load(f)
-    with open(args.weights_json, 'r', encoding='utf-8') as f:
+    with open(weights_json, 'r', encoding='utf-8') as f:
         weights = {k: float(v) for k, v in json.load(f).items()}
-    records_by_arm = {k: load_arm_records(paths) for k, paths in arm_paths.items()}
+    if not weights or not weights.keys() <= arm_paths.keys():
+        raise ValueError('Provide dialogue files for each contrast weight')
+    return {k: load_arm_records(arm_paths[k]) for k in weights}, weights
+
+
+def cmd_compare_contrast(args):
+    records_by_arm, weights = load_contrast(args.arms_json, args.weights_json)
     alpha = bonferroni_alpha(0.05, args.bonferroni_m) if args.bonferroni_m > 1 else 0.05
     paired = paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=args.draws, alpha=alpha, seed=args.seed)
     crossed = crossed_contrast_bootstrap_ci(records_by_arm, weights, n_draws=args.draws, alpha=alpha, seed=args.seed)
@@ -526,6 +525,7 @@ def cmd_design_summary(args):
         'joint_removal_mae_including_k6': float(np.mean(pair_errors)),
         'table12_dialogue_acts': {'protocol': act_plan, 'pathways': table12},
         'validation_locked_reported': data['validation_locked'],
+        'protocol_bootstrap_reported': data.get('protocol_bootstrap_reported'),
     }
 
 
@@ -551,19 +551,23 @@ def cmd_subsets(args):
 
 
 def cmd_loo(args):
-    arms = align_dialogue_records({'a': load_arm_records(args.arm_a), 'b': load_arm_records(args.arm_b)})
-    arm_a, arm_b = arms['a'], arms['b']
-    n_seeds = len(arm_a)
-    n_dlg = _num_dialogues(arm_a[0])
-    n_classes = _infer_n_classes({'a': arm_a, 'b': arm_b})
-    stats_a = [_precompute_dialogue_stats(s, n_classes) for s in arm_a]
-    stats_b = [_precompute_dialogue_stats(s, n_classes) for s in arm_b]
+    if args.arms_json:
+        records, contrast = load_contrast(args.arms_json, args.weights_json)
+    else:
+        records = {'a': load_arm_records(args.arm_a), 'b': load_arm_records(args.arm_b)}
+        contrast = {'a': 1.0, 'b': -1.0}
+    arms = align_dialogue_records(records)
+    first_arm = next(iter(arms.values()))
+    n_seeds = len(first_arm)
+    n_dlg = _num_dialogues(first_arm[0])
+    n_classes = _infer_n_classes(arms)
+    stats = {arm: [_precompute_dialogue_stats(s, n_classes) for s in seeds] for arm, seeds in arms.items()}
 
     def _mean_gap(seed_ids, dlg_ids):
         w = np.zeros(n_dlg, dtype=np.float64)
         w[dlg_ids] = 1.0
         vals = [
-            _wf1_from_stats(stats_a[s], w) - _wf1_from_stats(stats_b[s], w)
+            sum(weight * _wf1_from_stats(stats[arm][s], w) for arm, weight in contrast.items())
             for s in seed_ids
         ]
         return float(np.mean(vals))
@@ -571,16 +575,23 @@ def cmd_loo(args):
     all_seeds = list(range(n_seeds))
     all_dlgs = list(range(n_dlg))
     if args.unit == 'seed':
+        if n_seeds < 2:
+            raise ValueError('Leaving out a seed requires at least two seeds')
         gaps = [_mean_gap([s for s in all_seeds if s != drop], all_dlgs) for drop in all_seeds]
     elif args.group_json:
         with open(args.group_json, 'r', encoding='utf-8') as f:
             group_map = json.load(f)
-        groups = sorted({group_map[str(arm_a[0][d]['id'])] for d in all_dlgs})
+        dialogue_groups = [group_map[str(rec['id'])] for rec in first_arm[0]]
+        groups = set(dialogue_groups)
+        if len(groups) < 2:
+            raise ValueError('Leaving out a group requires at least two groups')
         gaps = [
-            _mean_gap(all_seeds, [d for d in all_dlgs if group_map[str(arm_a[0][d]['id'])] != g])
+            _mean_gap(all_seeds, [d for d in all_dlgs if dialogue_groups[d] != g])
             for g in groups
         ]
     else:
+        if n_dlg < 2:
+            raise ValueError('Leaving out a dialogue requires at least two dialogues')
         gaps = [_mean_gap(all_seeds, [d for d in all_dlgs if d != drop]) for drop in all_dlgs]
     return {'unit': args.unit, 'min': float(min(gaps)), 'max': float(max(gaps)), 'n_units': len(gaps)}
 
@@ -754,8 +765,10 @@ def parse_args():
     p_sub.add_argument('--seed', type=int, default=42)
 
     p_loo = sub.add_parser('loo')
-    p_loo.add_argument('--arm-a', nargs='+', required=True)
-    p_loo.add_argument('--arm-b', nargs='+', required=True)
+    p_loo.add_argument('--arm-a', nargs='+')
+    p_loo.add_argument('--arm-b', nargs='+')
+    p_loo.add_argument('--arms-json')
+    p_loo.add_argument('--weights-json')
     p_loo.add_argument('--unit', default='dialogue', choices=['dialogue', 'seed'])
     p_loo.add_argument('--group-json', default=None)
 
@@ -777,7 +790,15 @@ def parse_args():
     p_prof.add_argument('--no-cuda', action='store_true')
 
     parser.add_argument('--out-json', default=None)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.cmd == 'loo':
+        pair = (args.arm_a, args.arm_b)
+        contrast = (args.arms_json, args.weights_json)
+        if not ((all(pair) and not any(contrast)) or (all(contrast) and not any(pair))):
+            p_loo.error('Provide --arm-a and --arm-b or --arms-json and --weights-json')
+        if args.unit == 'seed' and args.group_json:
+            p_loo.error('--group-json groups dialogues, so it requires --unit dialogue')
+    return args
 
 
 def main():

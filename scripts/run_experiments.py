@@ -464,41 +464,44 @@ def run_calibrated_suite(args, seeds, defaults):
         'decision_threshold': defaults['decision_threshold'], 'protocol': plan,
         'pathway_decisions': decisions,
     }
-    final_commands = intact
-    if len(pathways) >= 3:
-        single_costs = {key: row['necessity_estimate'] for key, row in decisions.items()}
-        joint_fitted = {}
-        if 'all' in trained:
-            joint_fitted[frozenset(pathways)] = (trained['all'], retrained['all'])
-        initial_joint_fits = len(joint_fitted)
+    single_costs = {key: row['necessity_estimate'] for key, row in decisions.items()}
+    joint_fitted = {}
+    if 'all' in trained:
+        joint_fitted[frozenset(pathways)] = (trained['all'], retrained['all'])
+    initial_joint_fits = len(joint_fitted)
 
-        def fit_joint(candidate):
-            if candidate not in joint_fitted:
-                commands = [arm(seed, candidate) for seed in seeds]
-                joint_fitted[candidate] = (run_scores(commands, decision_split), commands)
-            return joint_fitted[candidate]
+    def fit_joint(candidate):
+        if candidate not in joint_fitted:
+            commands = [arm(seed, candidate) for seed in seeds]
+            joint_fitted[candidate] = (run_scores(commands, decision_split), commands)
+        return joint_fitted[candidate]
 
-        def joint_cost(candidate):
-            if candidate in joint_fitted or not plan['accepted']:
-                return baseline - fit_joint(candidate)[0]
-            ablated = run_scores([arm(seed, candidate, fixed=True) for seed in seeds], decision_split)
-            return baseline - ablated - rec_all
+    def joint_cost(candidate):
+        if candidate in joint_fitted or not plan['accepted']:
+            return baseline - fit_joint(candidate)[0]
+        ablated = run_scores([arm(seed, candidate, fixed=True) for seed in seeds], decision_split)
+        return baseline - ablated - rec_all
 
-        dropped, steps = select_removal_set(single_costs, joint_cost, defaults['decision_threshold'],
-                                            skip_by_single_sum=not plan['accepted'] and args.suite != 'dialogue_acts')
-        final_score = baseline
-        if len(dropped) == 1 and dropped[0] in trained:
-            final_score, final_commands = trained[dropped[0]], retrained[dropped[0]]
-        elif dropped:
-            final_score, final_commands = fit_joint(frozenset(dropped)) if len(dropped) > 1 else (
-                run_scores(retrained[dropped[0]], decision_split), retrained[dropped[0]],
-            )
-        extra_models = len(joint_fitted) - initial_joint_fits + int(len(dropped) == 1 and dropped[0] not in trained)
-        report['final_design'] = {
-            'dropped': dropped, 'steps': steps, 'retrained_cost': baseline - final_score,
-            'extra_training_runs': extra_models * len(seeds),
-            'total_training_runs_excluding_intact': plan['protocol_runs'] + extra_models * len(seeds),
-        }
+    dropped, steps = select_removal_set(single_costs, joint_cost, defaults['decision_threshold'],
+                                        skip_by_single_sum=not plan['accepted'] and args.suite != 'dialogue_acts')
+    final_score, final_commands = baseline, intact
+    extra_models = 0
+    if len(dropped) == 1:
+        key = dropped[0]
+        final_commands = retrained[key]
+        if key in trained:
+            final_score = trained[key]
+        else:
+            final_score = run_scores(final_commands, decision_split)
+            extra_models = 1
+    elif dropped:
+        final_score, final_commands = fit_joint(frozenset(dropped))
+    extra_runs = (extra_models + len(joint_fitted) - initial_joint_fits) * len(seeds)
+    report['final_design'] = {
+        'dropped': dropped, 'steps': steps, 'retrained_cost': baseline - final_score,
+        'extra_training_runs': extra_runs,
+        'total_training_runs_excluding_intact': plan['protocol_runs'] + extra_runs,
+    }
     if decision_split == 'test':
         report.update(test_control_offset=rec_all, test_pathways=decisions)
     out = Path(args.output_dir) / f'{args.suite}_{args.dataset}_{args.protocol}_protocol.json'
@@ -520,20 +523,10 @@ def run_calibrated_suite(args, seeds, defaults):
             return run_scores(test_commands, 'test')
 
         test_out = out.with_name(f'{out.stem}_test.json')
-        if 'final_design' in report:
-            test_report = {
-                'validation_report': out.name, 'dropped': report['final_design']['dropped'],
-                'test_wf1': evaluate_checkpoints(final_commands),
-            }
-        else:
-            test_base = evaluate_checkpoints(intact)
-            test_fixed = {key: evaluate_checkpoints(fixed[key]) for key in fixed_scores}
-            test_trained = {key: evaluate_checkpoints(retrained[key]) for key in trained}
-            test_offset = test_trained['all'] - test_fixed['all'] if 'all' in trained else None
-            test_report = {
-                'validation_report': out.name, 'test_control_offset': test_offset,
-                'test_pathways': pathway_estimates(test_base, test_fixed, test_trained, test_offset),
-            }
+        test_report = {
+            'validation_report': out.name, 'dropped': dropped,
+            'test_wf1': evaluate_checkpoints(final_commands),
+        }
         test_out.write_text(json.dumps(test_report, indent=2) + '\n', encoding='utf-8')
         print(test_out)
 
@@ -708,7 +701,7 @@ def parse_args():
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--protocol', choices=('valid', 'test'), help='Run the two-part check using scores from this split')
     parser.add_argument('--eval-valid', action='store_true', help='Record validation scores alongside test scores in the full matrix')
-    parser.add_argument('--evaluate-test', action='store_true', help='Score frozen validation decisions on the test split')
+    parser.add_argument('--evaluate-test', action='store_true', help='Score the final validation-selected design on the test split')
     parser.add_argument('--probe-first-offset', type=float, help='Known offset for the same corpus and removal')
     parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 11')
     args = parser.parse_args()
