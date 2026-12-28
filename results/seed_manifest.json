@@ -22,6 +22,7 @@
     "tost_margin": 0.10,
     "tost_alpha": 0.10,
     "fixed_offset_baseline": 0.20,
+    "validation_corpus_priors": {"MELD-F": 0.17, "S5": 0.24, "M3ED": 0.27},
     "probe_threshold": 0.08,
     "borderline_band": [0.10, 0.20]
   },

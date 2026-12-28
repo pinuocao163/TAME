@@ -8,6 +8,7 @@ from .data import (
     build_permuted_speaker_indices,
 )
 from .models import (
+    DialogueActTransformer,
     MaskedEvidentialLoss,
     MaskedKLDivLoss,
     MaskedNLLLoss,
@@ -24,6 +25,7 @@ __all__ = [
     'MELDDataset',
     'TextERCDataset',
     'build_permuted_speaker_indices',
+    'DialogueActTransformer',
     'MaskedEvidentialLoss',
     'MaskedKLDivLoss',
     'MaskedNLLLoss',

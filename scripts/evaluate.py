@@ -184,19 +184,20 @@ def cmd_recovery_accounts(args):
                 borderline_band=(args.borderline_low, args.borderline_high),
                 n_seeds=cfg.get('n_seeds', 5),
                 decision_threshold=args.threshold,
-                reference_offset=args.probe_first_offset,
+                reference_offset=cfg.get('reference_offset') if args.probe_first_offset is None else args.probe_first_offset,
             )
         result['kpath'] = kp_out
         grouped = {}
         for name, estimates in kp_out.items():
             encoder = kp_data[name].get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen')
-            policies = grouped.setdefault(encoder, {})
-            for policy, row in estimates['decision_comparison'].items():
-                totals = policies.setdefault(policy, dict.fromkeys(row, 0))
-                for key in ('training_runs', 'wrong', 'pathways', 'calibrated_pathways'):
-                    totals[key] += row[key]
-                errors = [value for value in (totals['max_error'], row['max_error']) if value is not None]
-                totals['max_error'] = max(errors) if totals['calibrated_pathways'] else None
+            for bucket in (encoder, 'test_total'):
+                policies = grouped.setdefault(bucket, {})
+                for policy, row in estimates['decision_comparison'].items():
+                    totals = policies.setdefault(policy, dict.fromkeys(row, 0))
+                    for key in ('training_runs', 'wrong', 'pathways', 'calibrated_pathways'):
+                        totals[key] += row[key]
+                    errors = [value for value in (totals['max_error'], row['max_error']) if value is not None]
+                    totals['max_error'] = max(errors) if totals['calibrated_pathways'] else None
         result['table9c_decision_comparison'] = grouped
         result['kpath_budget'] = summarize_protocol_budget(list(kp_out.values()), min_k=3)
         result['ranking_pairs'] = evaluate_ranking_pairs(kp_data)
@@ -372,6 +373,8 @@ def cmd_structural_check(args):
 def cmd_val_frozen_protocol(args):
     with open(args.input_json, 'r', encoding='utf-8') as f:
         payload = json.load(f)
+    with (REPO_ROOT / 'configs' / 'datasets.json').open(encoding='utf-8') as f:
+        bias_priors = json.load(f)['defaults']['bias_probe_priors']
 
     def _run_one(item):
         if 'J' in item:
@@ -417,7 +420,8 @@ def cmd_val_frozen_protocol(args):
             borderline_band=(args.borderline_low, args.borderline_high),
             decision_threshold=args.decision_threshold,
             n_seeds=item.get('n_seeds', 5),
-            reference_offset=item.get('reference_offset', args.probe_first_offset),
+            reference_offset=item.get('reference_offset', args.probe_first_offset if args.probe_first_offset is not None
+                                      else bias_priors.get(item.get('corpus'))),
         )
 
     if isinstance(payload, list):
@@ -448,7 +452,11 @@ def cmd_protocol_check(args):
 def cmd_protocol_bootstrap(args):
     with open(args.dialogue_arms_json, encoding='utf-8') as stream:
         specs = json.load(stream)
+    with (REPO_ROOT / 'configs' / 'datasets.json').open(encoding='utf-8') as stream:
+        bias_priors = json.load(stream)['defaults']['bias_probe_priors']
     for setting in specs.values():
+        if args.probe_first_offset is None and setting.get('corpus') in bias_priors:
+            setting.setdefault('reference_offset', bias_priors[setting['corpus']])
         for key in ('J', 'F_all', 'T_all'):
             setting[key] = load_arm_records(setting[key])
         for key in ('F_singles', 'T_singles'):
@@ -469,8 +477,12 @@ def cmd_design_summary(args):
         rel = {key: arm['J'] - score for key, score in arm['F_singles'].items()}
         offset = arm['T_all'] - arm['F_all']
         recoveries = {key: rel[key] - nec[key] for key in rel}
-        plan = check_calibration_protocol(rel, offset, rec_singles=recoveries, n_seeds=arm['n_seeds'],
-                                          reference_offset=arm.get('reference_offset'))
+        plan = check_calibration_protocol(
+            rel, offset, rec_singles=recoveries, n_seeds=arm['n_seeds'],
+            keeps_param_count=arm.get('keeps_param_count', True),
+            shared_upstream_source=arm.get('shared_upstream_source', True),
+            reference_offset=arm.get('reference_offset'),
+        )
         pairs = {frozenset(pair.split('+')): row for pair, row in data['table11_joint_removals'].get(name, {}).items()}
         recovered = set(plan['retrain_individually'])
         protocol_cost = {key: nec[key] if key in recovered else rel[key] - offset for key in rel}
@@ -486,14 +498,16 @@ def cmd_design_summary(args):
             protocol_joint_fits = int(bool(set(decisions) - recovered) or len(decisions) > 1)
         full_runs = (len(nec) + full_joint_fits) * n_seeds
         protocol_runs = plan['protocol_runs'] + protocol_joint_fits * n_seeds
-        probe_first = check_calibration_protocol(rel, offset, rec_singles=recoveries, n_seeds=n_seeds,
-                                                 reference_offset=0.20)
         designs[name] = {
             'full_dropped': full, 'protocol_dropped': decisions,
             'matches_published_designs': full == [published['full_drop']] and decisions == [published['protocol_drop']],
             'full_runs_through_final_design': full_runs,
             'protocol_runs_through_final_design': protocol_runs,
-            'probe_first_runs_through_final_design': probe_first['protocol_runs'] + protocol_joint_fits * n_seeds,
+            'full_decision_runs': len(nec) * n_seeds,
+            'protocol_decision_runs': plan['protocol_runs'],
+            'protocol_skips_control_at_probe': plan['control_skipped_after_probe'],
+            'published_full_gpu_hours': published['full_hours'],
+            'published_protocol_gpu_hours': published['protocol_hours'],
             'matches_published_runs': full_runs == published['full_runs'] and protocol_runs == published['protocol_runs'],
         }
         if pairs:
@@ -507,24 +521,69 @@ def cmd_design_summary(args):
     acts = data['table12_dialogue_acts']
     rel, nec = acts['Rel_singles'], acts['Nec_singles']
     offset = acts['Rel_all'] - acts['Nec_all']
-    act_plan = check_calibration_protocol(rel, offset, rec_singles={key: rel[key] - nec[key] for key in rel},
-                                          n_seeds=acts['n_seeds'])
+    act_seeds = acts['n_seeds']
+    act_plan = check_calibration_protocol(
+        rel, offset, rec_singles={key: rel[key] - nec[key] for key in rel}, n_seeds=act_seeds,
+    )
+    act_recovered = set(act_plan['retrain_individually'])
+    act_protocol_cost = {key: nec[key] if key in act_recovered else rel[key] - offset for key in rel}
     table12 = {}
     for key, reliance in rel.items():
-        cost = nec[key] if key in act_plan['retrain_individually'] else reliance - offset
+        cost = act_protocol_cost[key]
         table12[key] = {'Nec': nec[key], 'Nec_hat': reliance - offset, 'keep': cost >= 0.15 - 1e-12}
+    act_pairs = {frozenset(pair.split('+')): row for pair, row in acts.get('joint_removals', {}).items()}
+    act_full_drop, act_full_steps = select_removal_set(
+        nec,
+        lambda pair: act_pairs[pair].get('Nec', act_pairs[pair]['Rel'] - offset),
+        skip_by_single_sum=True,
+    )
+    act_proto_drop, act_proto_steps = select_removal_set(
+        act_protocol_cost,
+        lambda pair: act_pairs[pair]['Rel'] - offset if act_plan['accepted'] else act_pairs[pair]['Nec'],
+        skip_by_single_sum=True,
+    )
+    act_full_joint_fits = sum(len(step['candidate']) > 1 and 'reason' not in step for step in act_full_steps)
+    act_proto_final_fits = int(bool(set(act_proto_drop) - act_recovered) or len(act_proto_drop) > 1)
+    act_full_runs = (len(nec) + act_full_joint_fits) * act_seeds
+    act_proto_runs = act_plan['protocol_runs'] + act_proto_final_fits * act_seeds
+    act_design = {
+        'full_dropped': act_full_drop,
+        'protocol_dropped': act_proto_drop,
+        'full_decision_runs': len(nec) * act_seeds,
+        'full_runs_through_final_design': act_full_runs,
+        'protocol_decision_runs': act_plan['protocol_runs'],
+        'protocol_runs_through_final_design': act_proto_runs,
+        'savings_pct': 100.0 * (act_full_runs - act_proto_runs) / act_full_runs,
+        'matches_published_designs': (
+            act_full_drop == [acts.get('full_drop', 'layer_4')]
+            and act_proto_drop == [acts.get('protocol_drop', 'layer_4')]
+        ),
+        'matches_published_runs': (
+            act_full_runs == acts.get('full_final_runs', 25)
+            and act_proto_runs == acts.get('protocol_final_runs', 15)
+        ),
+    }
+
     pair_errors = [abs(row['Nec_hat'] - row['Nec']) for rows in joint_rows.values() for row in rows.values()]
+    totals = {key: sum(row[key] for row in designs.values()) for key in (
+        'full_runs_through_final_design', 'protocol_runs_through_final_design',
+        'full_decision_runs', 'protocol_decision_runs',
+    )}
+    totals['full_gpu_hours'] = round(sum(row['published_full_gpu_hours'] for row in designs.values()), 2)
+    totals['protocol_gpu_hours'] = round(sum(row['published_protocol_gpu_hours'] for row in designs.values()), 2)
+    frozen_designs = [row for name, row in designs.items() if 'unfrozen' not in name.lower()]
+    totals['frozen_full_gpu_hours'] = round(sum(row['published_full_gpu_hours'] for row in frozen_designs), 2)
+    totals['frozen_protocol_gpu_hours'] = round(sum(row['published_protocol_gpu_hours'] for row in frozen_designs), 2)
     return {
         'table10_designs': designs,
-        'table10_totals': {key: sum(row[key] for row in designs.values()) for key in (
-            'full_runs_through_final_design', 'protocol_runs_through_final_design', 'probe_first_runs_through_final_design',
-        )},
+        'table10_totals': totals,
         'table11_joint_removals': joint_rows,
         'table11_k4_pair_mae': float(np.mean([abs(row['Nec_hat'] - row['Nec']) for name, rows in joint_rows.items()
                                               if len(kpath[name]['F_singles']) == 4 for row in rows.values()])),
         'joint_removal_mae_including_k6': float(np.mean(pair_errors)),
-        'table12_dialogue_acts': {'protocol': act_plan, 'pathways': table12},
+        'table12_dialogue_acts': {'protocol': act_plan, 'pathways': table12, 'design': act_design},
         'validation_locked_reported': data['validation_locked'],
+        'table9c_validation_locked_reported': data.get('table9c_validation_locked_reported'),
         'protocol_bootstrap_reported': data.get('protocol_bootstrap_reported'),
     }
 

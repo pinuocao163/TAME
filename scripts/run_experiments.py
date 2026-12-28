@@ -483,7 +483,7 @@ def run_calibrated_suite(args, seeds, defaults):
         return baseline - ablated - rec_all
 
     dropped, steps = select_removal_set(single_costs, joint_cost, defaults['decision_threshold'],
-                                        skip_by_single_sum=not plan['accepted'] and args.suite != 'dialogue_acts')
+                                        skip_by_single_sum=True)
     final_score, final_commands = baseline, intact
     extra_models = 0
     if len(dropped) == 1:
@@ -702,15 +702,17 @@ def parse_args():
     parser.add_argument('--protocol', choices=('valid', 'test'), help='Run the two-part check using scores from this split')
     parser.add_argument('--eval-valid', action='store_true', help='Record validation scores alongside test scores in the full matrix')
     parser.add_argument('--evaluate-test', action='store_true', help='Score the final validation-selected design on the test split')
-    parser.add_argument('--probe-first-offset', type=float, help='Known offset for the same corpus and removal')
+    prior = parser.add_mutually_exclusive_group()
+    prior.add_argument('--probe-first-offset', type=float, help='Override the known offset for the same corpus and removal')
+    prior.add_argument('--no-corpus-prior', action='store_true', help='Run the probe and control without a prior offset')
     parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 11')
     args = parser.parse_args()
     if args.evaluate_test and args.protocol != 'valid':
         parser.error('--evaluate-test requires --protocol valid')
     if args.eval_valid and args.protocol:
         parser.error('--eval-valid is for collecting both splits in the full matrix')
-    if args.probe_first_offset is not None and not args.protocol:
-        parser.error('--probe-first-offset requires --protocol')
+    if (args.probe_first_offset is not None or args.no_corpus_prior) and not args.protocol:
+        parser.error('--probe-first-offset and --no-corpus-prior require --protocol')
     if args.joint_pairs and (args.protocol or args.suite not in ('fourpath', 'sixpath')):
         parser.error('--joint-pairs requires the full fourpath or sixpath suite')
     return args
@@ -756,6 +758,8 @@ def main():
     if args.protocol:
         if args.suite not in ('rq2', 'fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts'):
             raise ValueError('--protocol applies to rq2, fourpath, fourpath_unfrozen, sixpath and dialogue_acts')
+        if args.probe_first_offset is None and not args.no_corpus_prior:
+            args.probe_first_offset = cfg['defaults'].get('bias_probe_priors', {}).get(args.dataset)
         if args.dry_run:
             pathways, intact, fixed, retrained, _, _ = multi_path_commands(args, seeds, args.suite)
             if args.probe_first_offset is not None:

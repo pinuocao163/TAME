@@ -471,10 +471,13 @@ def check_calibration_protocol(
 ):
     """Two-part calibration check and failure-inclusive run-budget protocol (Section 4.4, Table 8, Table 9).
 
-    Run-budget accounting (excluding the shared intact model):
-      - Structural check fails: reject before training control/probe -> K models.
-      - Structural check passes, probe fails: all-off control + probe were trained;
-        reusing the probe and retraining the remaining K - 1 pathways requires K + 1 models.
+    Run-budget accounting (excluding the shared intact model, probe-first default):
+      - Structural check fails: reject before training probe/control -> K models.
+      - Structural check passes and validation prior reference_offset is given, with
+        |Rec(k*) - reference_offset| > probe_threshold: reject immediately at the probe,
+        skipping the all-off control -> K models.
+      - Structural check passes, probe proceeds to all-off control, and |Rec(k*) - Rec(S_all)| > probe_threshold:
+        control + probe were trained; reusing the probe and retraining the remaining K - 1 pathways -> K + 1 models.
       - Both checks pass: all-off control + probe + borderline non-probe pathways -> 2 + n_borderline models.
     """
     if len(rel_singles) < 2:
@@ -599,9 +602,7 @@ def select_removal_set(single_costs, joint_cost, threshold=0.15, skip_by_single_
     return selected, steps
 
 
-def compare_pathway_decisions(reliance, necessity, recovery_all, protocol, *, fixed_offset=0.20,
-                              threshold=0.15, n_seeds=5):
-    """Decision and training costs for the six rules of Table 9c."""
+def _pathway_decision_rules(reliance, necessity, recovery_all, protocol, fixed_offset):
     keys = set(reliance)
     probe = protocol['probe_key']
     low, high = protocol['borderline_band']
@@ -613,7 +614,7 @@ def compare_pathway_decisions(reliance, necessity, recovery_all, protocol, *, fi
 
     probe_keeps_offset = (protocol['structural_pass']
                           and abs(protocol['rec_probe'] - fixed_offset) <= protocol['probe_threshold'] + 1e-12)
-    specs = {
+    return {
         'retrain_all': (necessity, keys, 0),
         'ablation': (reliance, set(), 0),
         'fixed': (fixed, borderline(fixed), 0),
@@ -621,6 +622,13 @@ def compare_pathway_decisions(reliance, necessity, recovery_all, protocol, *, fi
         'control_without_check': (control, borderline(control), 1),
         'full_protocol': (control, set(protocol['retrain_individually']), int(protocol['control_trained'])),
     }
+
+
+def compare_pathway_decisions(reliance, necessity, recovery_all, protocol, *, fixed_offset=0.20,
+                              threshold=0.15, n_seeds=5):
+    """Decision and training costs for the six rules of Table 9c."""
+    keys = set(reliance)
+    specs = _pathway_decision_rules(reliance, necessity, recovery_all, protocol, fixed_offset)
     rows = {}
     for name, (estimates, trained, controls) in specs.items():
         errors = [abs(estimates[k] - necessity[k]) for k in keys - trained]
@@ -685,6 +693,7 @@ def _protocol_from_summary(item, probe_threshold, borderline_band):
         shared_upstream_source=item.get('shared_upstream_source', True),
         probe_threshold=probe_threshold, borderline_band=borderline_band,
         n_seeds=item.get('n_seeds', 5), probe_key=item.get('probe_key'),
+        reference_offset=item.get('reference_offset'),
     )
 
 
@@ -772,6 +781,8 @@ def evaluate_check_suite(
             p = row['protocol']
             s_pass = p['structural_pass']
             p_pass = p['probe_gap'] <= float(th) + 1e-12
+            if p['reference_probe_gap'] is not None:
+                p_pass = p_pass and p['reference_probe_gap'] <= float(th) + 1e-12
             has_large_other = row['other_pathways_max_error'] >= float(large_other_cutoff) - 1e-12
             if not s_pass:
                 struct_rej += 1
@@ -964,6 +975,34 @@ def evaluate_validation_frozen_protocol(
             'wrong_decision': bool(wrong),
         }
 
+    comparisons = {}
+    if val_rec_all is not None and set(val_rec_singles) == set(val_rel_singles):
+        val_nec = {k: rel - val_rec_singles[k] for k, rel in val_rel_singles.items()}
+        val_retrain_keep = {k: val_nec[k] >= decision_threshold - 1e-12 for k in val_nec}
+        rules = _pathway_decision_rules(val_rel_singles, val_nec, val_rec_all, val_proto, 0.20)
+        calibrated_keys = set(val_rel_singles) - retrained_set
+        for policy, (estimates, trained, controls) in rules.items():
+            kept = {
+                k: (val_nec[k] if k in trained else estimates[k]) >= decision_threshold - 1e-12
+                for k in val_nec
+            }
+            correct_vs_test = {k: value == test_rows[k]['test_retraining_keep'] for k, value in kept.items()}
+            agree_vs_val = {k: value == val_retrain_keep[k] for k, value in kept.items()}
+            entry = {
+                'keep': kept,
+                'decision_split': 'valid',
+                'correct': sum(correct_vs_test.values()),
+                'agree_with_test_full_retrain': sum(correct_vs_test.values()),
+                'agree_with_val_full_retrain': sum(agree_vs_val.values()),
+                'pathways': len(kept),
+                'training_runs': (len(trained) + controls) * n_seeds,
+                'correct_on_full_protocol_calibrated_pathways': sum(correct_vs_test[k] for k in calibrated_keys),
+                'full_protocol_calibrated_pathways': len(calibrated_keys),
+            }
+            if policy == 'retrain_all':
+                entry['test_oracle_agree'] = len(kept)
+            comparisons[policy] = entry
+
     return {
         'validation_protocol': val_proto,
         'accepted_on_validation': accepted,
@@ -974,6 +1013,7 @@ def evaluate_validation_frozen_protocol(
         'test_calibrated_only_max': float(np.max(non_retrained_errs)) if non_retrained_errs else 0.0,
         'test_final_wrong_decisions': int(final_wrong),
         'test_final_wrong_rate': float(final_wrong / max(len(test_rows), 1)),
+        'table9c_validation_decision_comparison': comparisons,
     }
 
 

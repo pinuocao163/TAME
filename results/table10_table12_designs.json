@@ -1,46 +1,153 @@
 {
   "source": "Appendix D.3-D.4 of the paper. Reported summaries in weighted F1 points, without predictions or per-seed scores.",
   "validation_locked": {
-    "correct": 25, "pathways": 26, "correct_calibrated": 11, "calibrated_pathways": 11,
+    "agree_validation_locked_full_retrain": 26,
+    "agree_test_full_retrain": 25,
+    "correct": 25,
+    "pathways": 26,
+    "correct_calibrated": 12,
+    "calibrated_pathways": 12,
     "largest_calibrated_test_error": 0.07,
-    "frozen_encoder_runs": 55, "unfrozen_encoder_runs": 50,
-    "exception": {"setting": "S5_unfrozen_K4", "pathway": "view_fusion", "validation_nec": 0.13, "test_nec": 0.16,
-                  "validation_nec_with_experts_removed": 0.38}
+    "frozen_encoder_runs": 50,
+    "unfrozen_encoder_runs": 40,
+    "exception": {
+      "setting": "S5_unfrozen_K4",
+      "pathway": "view_fusion",
+      "validation_nec": 0.13,
+      "test_nec": 0.16,
+      "experts_validation_nec": 0.06,
+      "single_validation_sum": 0.19,
+      "skipped_by_single_sum_rule": true,
+      "posthoc_retrained_validation_cost_excluded": 0.41
+    },
+    "decision_runs": 90,
+    "final_runs": 110,
+    "final_gpu_hours": 25.31,
+    "matching_final_designs": 6
   },
   "table10_designs": {
-    "MELD-F_K4": {"full_runs": 20, "protocol_runs": 20, "full_hours": 1.70, "protocol_hours": 1.70, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.09, "protocol_cost": 0.09},
-    "S5_K4": {"full_runs": 20, "protocol_runs": 15, "full_hours": 1.10, "protocol_hours": 0.83, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.08, "protocol_cost": 0.08},
-    "M3ED_K4": {"full_runs": 20, "protocol_runs": 15, "full_hours": 1.90, "protocol_hours": 1.43, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.08, "protocol_cost": 0.08},
-    "MELD-F_K6": {"full_runs": 35, "protocol_runs": 20, "full_hours": 2.98, "protocol_hours": 1.70, "full_drop": "first_stage_av", "protocol_drop": "experts", "full_cost": 0.06, "protocol_cost": 0.08},
-    "MELD-F_unfrozen_K4": {"full_runs": 20, "protocol_runs": 25, "full_hours": 8.60, "protocol_hours": 10.75, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.05, "protocol_cost": 0.05},
-    "S5_unfrozen_K4": {"full_runs": 20, "protocol_runs": 25, "full_hours": 11.20, "protocol_hours": 14.00, "full_drop": "experts", "protocol_drop": "experts", "full_cost": 0.06, "protocol_cost": 0.06}
+    "MELD-F_K4": {
+      "full_runs": 20,
+      "protocol_runs": 15,
+      "full_hours": 1.7,
+      "protocol_hours": 1.28,
+      "full_drop": "experts",
+      "protocol_drop": "experts",
+      "full_cost": 0.09,
+      "protocol_cost": 0.09,
+      "protocol_decision_runs": 10
+    },
+    "S5_K4": {
+      "full_runs": 20,
+      "protocol_runs": 20,
+      "full_hours": 1.1,
+      "protocol_hours": 1.1,
+      "full_drop": "experts",
+      "protocol_drop": "experts",
+      "full_cost": 0.07,
+      "protocol_cost": 0.07,
+      "protocol_decision_runs": 15
+    },
+    "M3ED_K4": {
+      "full_runs": 20,
+      "protocol_runs": 15,
+      "full_hours": 1.9,
+      "protocol_hours": 1.43,
+      "full_drop": "experts",
+      "protocol_drop": "experts",
+      "full_cost": 0.08,
+      "protocol_cost": 0.08,
+      "protocol_decision_runs": 10
+    },
+    "MELD-F_K6": {
+      "full_runs": 35,
+      "protocol_runs": 20,
+      "full_hours": 2.98,
+      "protocol_hours": 1.7,
+      "full_drop": "experts",
+      "protocol_drop": "experts",
+      "full_cost": 0.06,
+      "protocol_cost": 0.06,
+      "protocol_decision_runs": 15
+    },
+    "MELD-F_unfrozen_K4": {
+      "full_runs": 20,
+      "protocol_runs": 20,
+      "full_hours": 8.6,
+      "protocol_hours": 8.6,
+      "full_drop": "experts",
+      "protocol_drop": "experts",
+      "full_cost": 0.05,
+      "protocol_cost": 0.05,
+      "protocol_decision_runs": 20
+    },
+    "S5_unfrozen_K4": {
+      "full_runs": 20,
+      "protocol_runs": 20,
+      "full_hours": 11.2,
+      "protocol_hours": 11.2,
+      "full_drop": "experts",
+      "protocol_drop": "experts",
+      "full_cost": 0.06,
+      "protocol_cost": 0.06,
+      "protocol_decision_runs": 20
+    }
   },
   "table11_joint_removals": {
     "MELD-F_K4": {
-      "router+experts": {"Rel": 0.71, "Nec": 0.53},
-      "router+first_stage": {"Rel": 0.85, "Nec": 0.62},
-      "router+view_fusion": {"Rel": 0.78, "Nec": 0.57},
-      "experts+first_stage": {"Rel": 0.64, "Nec": 0.43},
-      "experts+view_fusion": {"Rel": 0.60, "Nec": 0.40},
-      "first_stage+view_fusion": {"Rel": 0.74, "Nec": 0.50}
+      "router+experts": {"Rel": 0.66, "Nec": 0.53},
+      "router+first_stage": {"Rel": 0.8, "Nec": 0.62},
+      "router+view_fusion": {"Rel": 0.78, "Nec": 0.62},
+      "experts+first_stage": {"Rel": 0.59, "Nec": 0.43},
+      "experts+view_fusion": {"Rel": 0.6, "Nec": 0.45},
+      "first_stage+view_fusion": {"Rel": 0.73, "Nec": 0.55}
     },
     "S5_K4": {
-      "router+experts": {"Rel": 0.87, "Nec": 0.65},
-      "router+first_stage": {"Rel": 1.03, "Nec": 0.75},
-      "router+view_fusion": {"Rel": 0.97, "Nec": 0.72},
-      "experts+first_stage": {"Rel": 0.82, "Nec": 0.56},
-      "experts+view_fusion": {"Rel": 0.72, "Nec": 0.48},
-      "first_stage+view_fusion": {"Rel": 0.96, "Nec": 0.69}
+      "router+experts": {"Rel": 0.89, "Nec": 0.64},
+      "router+first_stage": {"Rel": 1.06, "Nec": 0.75},
+      "router+view_fusion": {"Rel": 0.9, "Nec": 0.63},
+      "experts+first_stage": {"Rel": 0.84, "Nec": 0.55},
+      "experts+view_fusion": {"Rel": 0.64, "Nec": 0.38},
+      "first_stage+view_fusion": {"Rel": 0.9, "Nec": 0.6}
     },
-    "MELD-F_K6": {"experts+first_stage_av": {"Rel": 0.49, "Nec": 0.27}}
+    "MELD-F_K6": {
+      "experts+first_stage_av": {"Rel": 0.37, "Nec": 0.22}
+    }
   },
   "table12_dialogue_acts": {
-    "Rel_singles": {"layer_1": 0.44, "layer_2": 0.39, "layer_3": 0.26, "layer_4": 0.18},
-    "Nec_singles": {"layer_1": 0.28, "layer_2": 0.21, "layer_3": 0.12, "layer_4": 0.05},
-    "Rel_all": 0.96, "Nec_all": 0.82, "n_seeds": 5
+    "Rel_singles": {"layer_1": 0.44, "layer_2": 0.39, "layer_3": 0.23, "layer_4": 0.18},
+    "Nec_singles": {"layer_1": 0.28, "layer_2": 0.21, "layer_3": 0.08, "layer_4": 0.05},
+    "Rel_all": 0.96,
+    "Nec_all": 0.82,
+    "joint_removals": {
+      "layer_3+layer_4": {"Rel": 0.39, "Nec_hat": 0.25}
+    },
+    "full_decision_runs": 20,
+    "full_final_runs": 25,
+    "protocol_decision_runs": 10,
+    "protocol_final_runs": 15,
+    "full_drop": "layer_4",
+    "protocol_drop": "layer_4",
+    "n_seeds": 5
   },
   "protocol_bootstrap_reported": {
-    "draws": 10000, "frozen_acceptance_rate": 0.826, "unfrozen_acceptance_rate": 0.285,
-    "protocol_error_rate": 0.021, "fixed_offset_error_rate": 0.131
+    "draws": 10000,
+    "frozen_acceptance_rate": 0.826,
+    "unfrozen_acceptance_rate": 0.285,
+    "protocol_error_rate": 0.021,
+    "fixed_offset_error_rate": 0.131
+  },
+  "table9c_validation_locked_reported": {
+    "columns": ["decision_runs", "final_runs", "gpu_hours", "agree_test_full_retrain_of_26"],
+    "retrain_all": [130, 135, 27.48, 25],
+    "retrain_all_test_oracle": 26,
+    "full_protocol_agree_val_locked_retrain_all": 26,
+    "ablation": [0, 0, 0.0, 15],
+    "fixed": [35, 55, 10.4, 22],
+    "fixed_with_probe": [100, 110, 25.65, 23],
+    "control_without_check": [50, 80, 18.75, 23],
+    "full_protocol": [90, 110, 25.31, 25],
+    "calibration_only_pathways": 12,
+    "calibration_only_correct": {"ablation": 6, "fixed_with_probe": 10, "full_protocol": 12}
   }
 }

@@ -2,98 +2,102 @@
   "MELD-F_K4": {
     "J": 67.11,
     "F_singles": {
-      "router": 66.64,
-      "experts": 66.85,
-      "first_stage": 66.67,
-      "view_fusion": 66.72
+      "router": 66.69,
+      "experts": 66.9,
+      "first_stage": 66.72,
+      "view_fusion": 66.75
     },
     "T_singles": {
       "router": 66.85,
       "experts": 67.02,
-      "first_stage": 66.90,
-      "view_fusion": 66.96
+      "first_stage": 66.9,
+      "view_fusion": 66.91
     },
-    "F_all": 66.02,
-    "T_all": 66.21,
+    "F_all": 66.12,
+    "T_all": 66.26,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
-    "n_seeds": 5
+    "n_seeds": 5,
+    "reference_offset": 0.17
   },
   "S5_K4": {
     "J": 74.09,
     "F_singles": {
-      "router": 73.51,
-      "experts": 73.77,
-      "first_stage": 73.52,
-      "view_fusion": 73.62
+      "router": 73.48,
+      "experts": 73.74,
+      "first_stage": 73.5,
+      "view_fusion": 73.68
     },
     "T_singles": {
       "router": 73.75,
-      "experts": 74.01,
+      "experts": 74.02,
       "first_stage": 73.81,
-      "view_fusion": 73.87
+      "view_fusion": 73.96
     },
-    "F_all": 72.73,
-    "T_all": 72.96,
+    "F_all": 72.71,
+    "T_all": 72.97,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
-    "n_seeds": 5
+    "n_seeds": 5,
+    "reference_offset": 0.24
   },
   "M3ED_K4": {
-    "J": 58.00,
+    "J": 58.0,
     "F_singles": {
-      "router": 57.46,
-      "experts": 57.72,
-      "first_stage": 57.49,
-      "view_fusion": 57.56
+      "router": 57.39,
+      "experts": 57.65,
+      "first_stage": 57.42,
+      "view_fusion": 57.5
     },
     "T_singles": {
       "router": 57.69,
       "experts": 57.92,
       "first_stage": 57.75,
-      "view_fusion": 57.80
+      "view_fusion": 57.79
     },
-    "F_all": 56.72,
+    "F_all": 56.65,
     "T_all": 56.93,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
-    "n_seeds": 5
+    "n_seeds": 5,
+    "reference_offset": 0.27
   },
   "MELD-F_K6": {
     "J": 67.11,
     "F_singles": {
-      "router": 66.65,
-      "experts": 66.84,
-      "first_stage_text": 66.68,
-      "first_stage_av": 66.83,
-      "view_fusion": 66.73,
-      "branch_gates": 66.66
+      "router": 66.7,
+      "experts": 66.9,
+      "first_stage_text": 66.74,
+      "first_stage_av": 66.88,
+      "view_fusion": 66.82,
+      "branch_gates": 66.73
     },
     "T_singles": {
       "router": 66.86,
-      "experts": 67.03,
-      "first_stage_text": 66.92,
-      "first_stage_av": 67.05,
+      "experts": 67.05,
+      "first_stage_text": 66.91,
+      "first_stage_av": 67.03,
       "view_fusion": 66.95,
       "branch_gates": 66.88
     },
-    "F_all": 65.75,
-    "T_all": 65.95,
+    "F_all": 65.82,
+    "T_all": 65.96,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
-    "n_seeds": 5
+    "n_seeds": 5,
+    "reference_offset": 0.17
   },
   "MELD-F_unfrozen_K4": {
     "J": 67.11,
     "F_singles": {
-      "router": 66.66,
-      "experts": 66.86,
-      "first_stage": 66.69,
-      "view_fusion": 66.75
+      "router": 66.68,
+      "experts": 66.87,
+      "first_stage": 66.7,
+      "view_fusion": 66.79
     },
     "T_singles": {
       "router": 66.97,
@@ -101,18 +105,19 @@
       "first_stage": 66.98,
       "view_fusion": 66.99
     },
-    "F_all": 66.06,
+    "F_all": 66.1,
     "T_all": 66.26,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
-    "n_seeds": 5
+    "n_seeds": 5,
+    "reference_offset": 0.17
   },
   "S5_unfrozen_K4": {
     "J": 74.09,
     "F_singles": {
       "router": 73.52,
-      "experts": 73.79,
+      "experts": 73.8,
       "first_stage": 73.55,
       "view_fusion": 73.64
     },
@@ -122,11 +127,12 @@
       "first_stage": 73.91,
       "view_fusion": 73.93
     },
-    "F_all": 72.78,
+    "F_all": 72.77,
     "T_all": 73.02,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
-    "n_seeds": 5
+    "n_seeds": 5,
+    "reference_offset": 0.24
   }
 }

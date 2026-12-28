@@ -1496,7 +1496,9 @@ class DialogueActTransformer(nn.Module):
         x = self.positions(self.in_proj(textf.transpose(0, 1)), self.speakers(speaker_ids))
         for layer, norm, ffn in zip(self.stages, self.norms, self.ffns):
             q = norm(x)
-            x = x + self.dropout(layer(q, q, q, mask=padding.unsqueeze(1), spk_idx=speaker_ids))
+            x = x + self.dropout(
+                layer(q, q, q, mask=padding.unsqueeze(1), spk_idx=speaker_ids, bias_spk_idx=bias_spk_idx)
+            )
             x = ffn(x)
         logits = self.classifier(x)
         zero = logits.new_zeros(())

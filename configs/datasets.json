@@ -24,6 +24,7 @@
     "decision_threshold": 0.15,
     "tost_margin": 0.10,
     "fixed_offset": 0.20,
+    "bias_probe_priors": {"MELD": 0.17, "IEMOCAP": 0.24, "M3ED": 0.27},
     "probe_threshold": 0.08,
     "borderline_band": [0.10, 0.20]
   },

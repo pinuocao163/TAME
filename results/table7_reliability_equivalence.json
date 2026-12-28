@@ -4,28 +4,28 @@
     "n_pathways": 14,
     "decision_threshold": 0.15,
     "columns": ["mae", "signed_error", "n_positive", "largest_error_over_threshold_MELD_pct", "largest_error_over_threshold_S5_pct", "wrong_5_seeds_pct", "wrong_15_seeds_pct", "false_keep_15_seeds_pct", "false_drop_15_seeds_pct"],
-    "plain_ablation": [0.224, 0.224, 14, 87.1, 90.7, 45.7, 49.0, 98.0, 0.0],
-    "additive": [0.125, 0.125, 14, 51.4, 57.3, 33.7, 37.6, 75.3, 0.0],
-    "proportional": [0.123, 0.123, 14, 50.0, 59.7, 38.9, 43.5, 87.0, 0.0],
-    "fixed_0.20": [0.029, 0.024, 12, 15.9, 27.7, 16.9, 9.9, 17.6, 2.2],
-    "control": [0.027, 0.026, 12, 14.3, 20.2, 14.6, 7.3, 13.9, 0.7],
-    "control_and_probe": [0.014, 0.006, 8, 3.1, 6.9, 8.2, 2.7, 5.3, 0.0]
+    "plain_ablation": [0.221, 0.221, 14, 87.1, 90.7, 45.7, 49.0, 98.0, 0.0],
+    "additive": [0.116, 0.116, 14, 51.4, 57.3, 33.7, 37.6, 75.3, 0.0],
+    "proportional": [0.116, 0.116, 14, 50.0, 59.7, 38.9, 43.5, 87.0, 0.0],
+    "fixed_0.20": [0.06, 0.021, 8, 15.9, 27.7, 19.8, 17.2, 23.9, 10.5],
+    "control": [0.023, 0.01, 9, 14.3, 20.2, 9.4, 2.9, 4.7, 1.1],
+    "control_and_probe": [0.02, -0.004, 9, 3.1, 6.9, 4.3, 0.6, 0.6, 0.7]
   },
   "table7b": {
-    "equivalence_margin": 0.10,
+    "equivalence_margin": 0.1,
     "columns": ["estimate", "ci90_lower", "ci90_upper"],
     "5_seeds": {
-      "MELD-F_router": [0.04, -0.07, 0.16],
-      "MELD-F_experts": [0.02, -0.09, 0.13],
-      "S5_router": [0.03, -0.10, 0.16],
-      "S5_experts": [0.00, -0.13, 0.13],
-      "pooled_control_minus_mean_single": [-0.02, -0.09, 0.05]
+      "MELD-F_router": [0.03, -0.08, 0.15],
+      "MELD-F_experts": [-0.01, -0.12, 0.1],
+      "S5_router": [0.03, -0.1, 0.16],
+      "S5_experts": [-0.02, -0.15, 0.11],
+      "pooled_control_minus_mean_single": [-0.01, -0.08, 0.06]
     },
     "15_seeds": {
       "MELD-F_router": [0.03, -0.03, 0.09],
       "MELD-F_experts": [0.01, -0.05, 0.07],
       "S5_router": [0.02, -0.05, 0.09],
-      "S5_experts": [0.00, -0.06, 0.06],
+      "S5_experts": [0.0, -0.06, 0.06],
       "pooled_control_minus_mean_single": [-0.02, -0.07, 0.03]
     }
   }
