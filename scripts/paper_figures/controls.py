@@ -21,7 +21,7 @@ PALE_RED = '#F8ECEA'
 PURPLE = '#6C5696'
 
 mpl.rcParams.update({
-    'font.family': 'Arial', 'font.size': 7.8, 'axes.labelsize': 8.2, 'axes.titlesize': 8.8,
+    'font.family': 'Arial', 'font.size': 7.8, 'axes.labelsize': 8.2, 'axes.titlesize': 8.4,
     'xtick.labelsize': 7.4, 'ytick.labelsize': 7.6, 'legend.fontsize': 7.5, 'pdf.fonttype': 42,
     'axes.linewidth': .75, 'xtick.major.width': .75, 'ytick.major.width': .75,
     'xtick.major.size': 2.6, 'ytick.major.size': 2.6, 'xtick.major.pad': 2.2, 'ytick.major.pad': 2.0,
@@ -56,9 +56,9 @@ def clean(ax):
 
 
 def plot(out_path=OUT):
-    fig = plt.figure(figsize=(3.4893, 3.8404))
-    ax_a = fig.add_axes([.138, .585, .848, .325])
-    ax_b = fig.add_axes([.138, .088, .848, .325])
+    fig = plt.figure(figsize=(3.4893, 4.20))
+    ax_a = fig.add_axes([.138, .615, .848, .310])
+    ax_b = fig.add_axes([.138, .125, .848, .310])
 
     # Panel (a)
     x = np.arange(len(CONTROLS))
@@ -76,19 +76,18 @@ def plot(out_path=OUT):
 
     ax_a.set_xlim(-0.55, len(CONTROLS) - 0.45)
     ax_a.set_ylim(0.0, 0.58)
-    ax_a.set_xticks(x, [c[0] for c in CONTROLS], fontsize=7.1)
+    ax_a.set_xticks(x, [c[0] for c in CONTROLS], fontsize=7.0)
     ax_a.set_yticks([0.0, 0.2, 0.4], ['0.0', '0.2', '0.4'])
     ax_a.set_ylabel('GATE lead, $\\Delta_{\\mathrm{int}}$ (pts)', labelpad=3)
     clean(ax_a)
-    ax_a.text(.5, 1.18, 'GATE lead over six conditioning controls', transform=ax_a.transAxes,
-              ha='center', fontsize=8.8, fontweight='bold')
-    ax_a.text(-.15, 1.16, 'a', transform=ax_a.transAxes, fontsize=10.2, fontweight='bold')
     ax_a.legend(
         [Patch(fc=NAVY), Patch(fc=RED)],
         ['IEMOCAP S5 (72.63)', 'MELD-C (66.58)'],
-        loc='upper center', bbox_to_anchor=(.5, 1.15), ncol=2, frameon=False,
+        loc='lower center', bbox_to_anchor=(.5, 1.00), ncol=2, frameon=False,
         handlelength=1.1, handletextpad=.4, columnspacing=1.1,
     )
+    fig.text(.56, .528, '(a) GATE lead over six conditioning controls',
+             ha='center', va='top', fontsize=8.3, fontweight='bold')
 
     # Panel (b)
     x2 = np.arange(len(ONEPASS))
@@ -102,7 +101,7 @@ def plot(out_path=OUT):
         else:
             ax_b.bar(i + offs[2], vi, width=bw, color=RED, zorder=3)
         ax_b.plot([i + offs[3], i + offs[3]], [0, vo], color=PURPLE, lw=1.6, solid_capstyle='butt', zorder=3)
-        ax_b.plot(i + offs[3], vo, 'D', ms=5.8, mfc=PURPLE, mec='white', mew=.5, zorder=4)
+        ax_b.plot(i + offs[3], vo, 'D', ms=5.6, mfc=PURPLE, mec='white', mew=.5, zorder=4)
 
         ax_b.text(i + offs[0], vg + 0.025, f'+{vg:.2f}', ha='center', va='bottom',
                   color=NAVY, fontsize=6.9, fontweight='bold')
@@ -116,13 +115,10 @@ def plot(out_path=OUT):
 
     ax_b.set_xlim(-0.48, len(ONEPASS) - 0.52)
     ax_b.set_ylim(0.0, 1.15)
-    ax_b.set_xticks(x2, [g[0] for g in ONEPASS], fontsize=7.1)
+    ax_b.set_xticks(x2, [g[0] for g in ONEPASS], fontsize=7.0)
     ax_b.set_yticks([0.0, 0.3, 0.6, 0.9], ['0.0', '0.3', '0.6', '0.9'])
     ax_b.set_ylabel('Gain over $F_\\varnothing$ / $O$ (pts)', labelpad=3)
     clean(ax_b)
-    ax_b.text(.5, 1.18, 'Gains over one-pass $F_\\varnothing$ and redundancy $O$', transform=ax_b.transAxes,
-              ha='center', fontsize=8.8, fontweight='bold')
-    ax_b.text(-.15, 1.16, 'b', transform=ax_b.transAxes, fontsize=10.2, fontweight='bold')
 
     h_b = [
         Patch(fc=NAVY),
@@ -132,9 +128,11 @@ def plot(out_path=OUT):
     ]
     ax_b.legend(
         h_b, ['GATE', 'JOINT', 'INPUT (pale: \u00b0)', 'Redundancy $O$'],
-        loc='upper center', bbox_to_anchor=(.5, 1.15), ncol=4, frameon=False,
+        loc='lower center', bbox_to_anchor=(.5, 1.00), ncol=4, frameon=False,
         handlelength=1.0, handletextpad=.3, columnspacing=.65, fontsize=7.1,
     )
+    fig.text(.56, .014, '(b) Gains over one-pass $F_\\varnothing$ and redundancy $O$',
+             ha='center', va='bottom', fontsize=8.3, fontweight='bold')
 
     fig.savefig(out_path)
     plt.close(fig)

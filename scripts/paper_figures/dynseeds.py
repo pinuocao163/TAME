@@ -22,8 +22,8 @@ SHADE_TOP = '#E8EFF6'
 SHADE_NEG = '#F8ECEA'
 
 mpl.rcParams.update({
-    'font.family': 'Arial', 'font.size': 7.8, 'axes.labelsize': 8.2, 'axes.titlesize': 8.8,
-    'xtick.labelsize': 7.6, 'ytick.labelsize': 7.6, 'legend.fontsize': 7.6, 'pdf.fonttype': 42,
+    'font.family': 'Arial', 'font.size': 7.8, 'axes.labelsize': 8.2, 'axes.titlesize': 8.4,
+    'xtick.labelsize': 7.6, 'ytick.labelsize': 7.6, 'legend.fontsize': 7.5, 'pdf.fonttype': 42,
     'axes.linewidth': .75, 'xtick.major.width': .75, 'ytick.major.width': .75,
     'xtick.major.size': 2.6, 'ytick.major.size': 2.6, 'xtick.major.pad': 2.2, 'ytick.major.pad': 2.0,
     'text.color': INK, 'axes.labelcolor': INK, 'xtick.color': INK, 'ytick.color': INK,
@@ -73,11 +73,11 @@ def clean(ax):
 
 
 def plot(out_path=OUT):
-    fig = plt.figure(figsize=(3.4336, 3.3765))
-    ax_a = fig.add_axes([.130, .565, .378, .295])
-    ax_b = fig.add_axes([.614, .565, .378, .295])
-    ax_c = fig.add_axes([.130, .100, .378, .295])
-    ax_d = fig.add_axes([.614, .100, .378, .295])
+    fig = plt.figure(figsize=(3.4336, 3.68))
+    ax_a = fig.add_axes([.130, .615, .378, .285])
+    ax_b = fig.add_axes([.614, .615, .378, .285])
+    ax_c = fig.add_axes([.130, .145, .378, .285])
+    ax_d = fig.add_axes([.614, .145, .378, .285])
 
     for ax, corpus, let in ((ax_a, 'MELD-F', 'a'), (ax_b, 'IEMOCAP S5', 'b')):
         d = DATA[corpus]
@@ -92,12 +92,12 @@ def plot(out_path=OUT):
             ax.plot(SEEDS, d[key_p], color=col, ls='-', lw=1.25,
                     marker=mk, ms=ms + 0.3, mfc=col, mec='white', mew=.55, zorder=3)
         ax.set_xlim(.7, 5.3)
-        ax.set_xticks(SEEDS, [''] * 5)
+        ax.set_xticks(SEEDS, [str(s) for s in SEEDS])
         ax.set_ylim(*d['ylim'])
         ax.set_yticks(d['yticks'])
-        ax.set_title(corpus, fontweight='bold', pad=4)
         clean(ax)
-        ax.text(-.22, 1.07, let, transform=ax.transAxes, fontsize=10.2, fontweight='bold')
+        ax.text(.5, -.255, f'({let}) {corpus}', transform=ax.transAxes,
+                ha='center', va='top', fontsize=8.2, fontweight='bold')
     ax_a.set_ylabel('W-F1 (%)', labelpad=3)
 
     for ax, corpus, let in ((ax_c, 'MELD-F', 'c'), (ax_d, 'IEMOCAP S5', 'd')):
@@ -113,11 +113,12 @@ def plot(out_path=OUT):
         ax.set_ylim(-.12, .62)
         ax.set_yticks([0, .2, .4, .6], ['0', '0.2', '0.4', '0.6'])
         clean(ax)
-        ax.text(-.22, 1.04, let, transform=ax.transAxes, fontsize=10.2, fontweight='bold')
+        ax.text(.5, -.385, f'({let}) {corpus}', transform=ax.transAxes,
+                ha='center', va='top', fontsize=8.2, fontweight='bold')
     ax_c.set_ylabel('Contrast (pts)', labelpad=3)
     ax_d.spines['left'].set_visible(False)
     ax_d.tick_params(axis='y', length=0, labelleft=False)
-    fig.text(.56, .018, 'Run index (seeds 42\u201346)', ha='center', color=MUTED, fontsize=8.0)
+    fig.text(.56, .062, 'Run index (seeds 42\u201346)', ha='center', color=MUTED, fontsize=7.6)
 
     # Top legend
     h_top = [
@@ -141,7 +142,7 @@ def plot(out_path=OUT):
     ]
     fig.legend(
         h_bot, ['$\\Delta_{\\mathrm{int}}$', '$R$', '$R_{\\mathrm{sg}}$', '$E$'],
-        loc='center', bbox_to_anchor=(.56, .475), ncol=4, frameon=False,
+        loc='center', bbox_to_anchor=(.56, .474), ncol=4, frameon=False,
         handlelength=1.4, handletextpad=.35, columnspacing=1.1,
     )
 

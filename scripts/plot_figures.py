@@ -15,6 +15,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.metrics import evaluate_recovery_suite
+from scripts.paper_figures import placement_extra
 
 
 def plot_relnec(suite, out_path, ni_margin=0.15):
@@ -245,59 +246,25 @@ def plot_dynseeds(seeds_data, out_path):
 
 
 def plot_placement_extra(fig7_data, out_path):
-    """Figure 7: Cross-corpus consistency of additive Delta_int (a) and other splits / visual features (b)."""
-    fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.8))
-
-    ax = axes[0]
-    scatter = fig7_data.get('cross_corpus', [])
-    cat_style = {
-        'core': ('#1B365D', 'o', 'Core & LN'),
-        'ablation': ('#116D62', 's', '9-branch abl.'),
-        'single_stream': ('#B47418', 'D', 'Single-stream'),
+    """Render new estimates with the Figure 7 layout."""
+    categories = {
+        'core': 'Features and normalization',
+        'ablation': 'Nine-branch controls',
+        'single_stream': 'Alternative backbones',
     }
-    xs_all, ys_all = [], []
-    plotted_cats = set()
-    for item in scatter:
-        x = float(item['s5'])
-        y = float(item['meld_p'])
-        xs_all.append(x)
-        ys_all.append(y)
-        cat = item.get('category', 'core')
-        color, marker, cat_label = cat_style.get(cat, ('#1B365D', 'o', cat))
-        ci_incl_0 = bool(item.get('ci_includes_zero', False))
-        lbl = None if (cat in plotted_cats or ci_incl_0) else cat_label
-        if lbl:
-            plotted_cats.add(cat)
-        if ci_incl_0:
-            ax.scatter([x], [y], facecolors='white', edgecolors=color, marker='D', s=46, zorder=4)
-        else:
-            ax.scatter([x], [y], color=color, marker=marker, s=44, zorder=4, label=lbl)
-        ax.annotate(item['name'], (x, y), xytext=(4, 2), textcoords='offset points', fontsize=6.5)
-    if len(xs_all) >= 2:
-        r_val = float(np.corrcoef(xs_all, ys_all)[0, 1])
-        ax.text(0.05, 0.92, f'Cross-corpus r = {r_val:.2f}', transform=ax.transAxes, fontsize=8)
-    ax.set_xlabel('IEMOCAP S5 interaction, Delta_int (pts)')
-    ax.set_ylabel('MELD-P Delta_int (pts)')
-    ax.set_title('(a) Cross-corpus consistency')
-    ax.legend(fontsize=7.2, frameon=False, loc='lower right')
-
-    ax = axes[1]
-    stems = fig7_data.get('other_splits', [])
-    x_pos = np.arange(len(stems))
-    vals = [float(s['delta_int']) for s in stems]
-    colors = ['#1667AF' if s.get('feature_group', 'wavlm') == 'wavlm' else '#116D62' for s in stems]
-    bars = ax.bar(x_pos, vals, color=colors, width=0.55)
-    for bar, s in zip(bars, stems):
-        v = float(s['delta_int'])
-        ax.text(bar.get_x() + bar.get_width() / 2.0, v + 0.01, f'+{v:.2f}', ha='center', va='bottom', fontsize=7.5)
-    ax.set_xticks(x_pos)
-    ax.set_xticklabels([s['name'] for s in stems], rotation=22, ha='right', fontsize=7.5)
-    ax.set_ylabel('Delta_int (pts)')
-    ax.set_title('(b) Other splits and visual features')
-
-    plt.tight_layout()
-    fig.savefig(out_path, bbox_inches='tight')
-    plt.close(fig)
+    groups = {}
+    for item in fig7_data.get('cross_corpus', []):
+        category = item.get('category', 'core')
+        groups.setdefault(categories.get(category, category), []).append((
+            item['name'], float(item['s5']), float(item['meld_p']), bool(item.get('ci_includes_zero', False)),
+        ))
+    splits = [
+        (item['name'], float(item['delta_int']),
+         float(item['wf1_input']) if item.get('wf1_input') is not None else None,
+         float(item['wf1_gate']) if item.get('wf1_gate') is not None else None)
+        for item in fig7_data.get('other_splits', [])
+    ]
+    placement_extra.plot(out_path, groups=list(groups.items()), splits=splits)
 
 
 def plot_controls(fig8_data, out_path):

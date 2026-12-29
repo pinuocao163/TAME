@@ -12,7 +12,7 @@ NAVY, BLUE, RED, GOLD, GREEN, INK, GRID = (
 W = 3.03
 
 mpl.rcParams.update({
-    'font.family': 'Arial', 'font.size': 7.5, 'axes.labelsize': 7.8, 'axes.titlesize': 8.4,
+    'font.family': 'Arial', 'font.size': 7.5, 'axes.labelsize': 7.8, 'axes.titlesize': 8.2,
     'xtick.labelsize': 7.4, 'ytick.labelsize': 7.4, 'legend.fontsize': 7.4, 'pdf.fonttype': 42,
     'axes.linewidth': .6, 'xtick.major.width': .6, 'ytick.major.width': .6,
     'xtick.major.size': 2.4, 'ytick.major.size': 2.4, 'xtick.major.pad': 2, 'ytick.major.pad': 1.8,
@@ -40,10 +40,6 @@ def clean(ax):
     ax.spines[['top', 'right']].set_visible(False)
     ax.grid(axis='y', color=GRID, lw=.5)
     ax.set_axisbelow(True)
-
-
-def panel(ax, s, dx=-.16, dy=1.05):
-    ax.text(dx, dy, s, transform=ax.transAxes, fontsize=9.2, fontweight='bold')
 
 
 def plot(out_path=OUT):
@@ -74,7 +70,7 @@ def plot(out_path=OUT):
     }
 
     fig, axs = plt.subplots(1, 2, figsize=(W, 1.95), sharey=True)
-    fig.subplots_adjust(.143, .152, .995, .775, wspace=.05)
+    fig.subplots_adjust(.143, .235, .995, .825, wspace=.05)
     for ax, k, t, l in zip(axs, ('MELD', 'IEMO'), ('MELD', 'IEMOCAP S5'), 'ab'):
         ax.axhspan(-.4, .15, color='#E7F3F1', zorder=0)
         ax.axhline(.15, color=GREEN, lw=.8, ls=(0, (3, 2)))
@@ -102,15 +98,15 @@ def plot(out_path=OUT):
                 ax.text(
                     -.09 if j == 0 else 1.22, lab[k][i][j], fmt(v[j]),
                     color=c, ha='right' if j == 0 else 'left', va='center',
-                    fontsize=7.4, fontweight='bold' if i < 2 else 'normal',
+                    fontsize=7.3, fontweight='bold' if i < 2 else 'normal',
                 )
         ax.set_xlim(-.5, 1.66)
         ax.set_ylim(-.4, 1.2)
         ax.set_yticks([-.3, 0, .3, .6, .9, 1.2], [fmt(v, '{:.1f}') if v else '0' for v in (-.3, 0, .3, .6, .9, 1.2)])
         ax.set_xticks([.06, 1.06], ['Ablated\n(Rel)', 'Retrained\n(Nec)'])
-        ax.set_title(t, fontweight='bold', pad=3)
         clean(ax)
-        panel(ax, l, -.06, 1.04)
+        ax.text(.5, -.28, f'({l}) {t}', transform=ax.transAxes,
+                ha='center', va='top', fontsize=8.0, fontweight='bold')
 
     axs[1].spines['left'].set_visible(False)
     axs[1].tick_params(axis='y', length=0)
@@ -119,7 +115,7 @@ def plot(out_path=OUT):
     fig.legend(
         [h[0], h[2], h[1], h[3]], [n[0], n[2], n[1], n[3]],
         loc='upper center', bbox_to_anchor=(.55, 1.015), ncol=2, frameon=False,
-        handletextpad=.3, columnspacing=1.6, labelspacing=.25,
+        handletextpad=.3, columnspacing=1.6, labelspacing=.20,
     )
     fig.savefig(out_path)
     plt.close(fig)

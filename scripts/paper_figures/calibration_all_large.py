@@ -13,7 +13,7 @@ NAVY, RED, GOLD, GREEN, INK, GRID = '#27456F', '#BB4A38', '#B47418', '#217A6F', 
 W = 3.03
 
 mpl.rcParams.update({
-    'font.family': 'Arial', 'font.size': 7.5, 'axes.labelsize': 7.8, 'axes.titlesize': 8.4,
+    'font.family': 'Arial', 'font.size': 7.5, 'axes.labelsize': 7.8, 'axes.titlesize': 8.2,
     'xtick.labelsize': 7.4, 'ytick.labelsize': 7.4, 'legend.fontsize': 7.4, 'pdf.fonttype': 42,
     'axes.linewidth': .6, 'xtick.major.width': .6, 'ytick.major.width': .6,
     'xtick.major.size': 2.4, 'ytick.major.size': 2.4, 'xtick.major.pad': 2, 'ytick.major.pad': 1.8,
@@ -46,15 +46,11 @@ def clean(ax):
     ax.set_axisbelow(True)
 
 
-def panel(ax, s, dx=-.16, dy=1.05):
-    ax.text(dx, dy, s, transform=ax.transAxes, fontsize=9.2, fontweight='bold')
-
-
 def plot(out_path=OUT):
     fig = plt.figure(figsize=(W, 2.85))
-    A = fig.add_axes([.128, .525, .365, .325])
-    B = fig.add_axes([.62, .525, .37, .325])
-    C = fig.add_axes([.128, .105, .862, .255])
+    A = fig.add_axes([.128, .575, .365, .295])
+    B = fig.add_axes([.620, .575, .370, .295])
+    C = fig.add_axes([.128, .155, .862, .255])
 
     al = lambda: dict(ls='none', mfc='white', mec=RED, mew=1, ms=4.3)
     ar = lambda ax, x, a, b: ax.annotate(
@@ -94,10 +90,10 @@ def plot(out_path=OUT):
     B.set_yticks([-.2, 0, .2, .4, .6], ['\u22120.2', '0', '0.2', '0.4', '0.6'])
 
     for ax, t, l in ((A, 'Removal costs', 'a'), (B, 'Redundancy', 'b')):
-        ax.set_title(t, fontweight='bold', pad=3)
-        ax.set_xlabel('Retrained (points)')
+        ax.set_xlabel('Retrained (points)', labelpad=1.5)
         clean(ax)
-        panel(ax, l, -.27, 1.04)
+        ax.text(.5, -.34, f'({l}) {t}', transform=ax.transAxes,
+                ha='center', va='top', fontsize=8.0, fontweight='bold')
     A.set_ylabel('Estimate (points)', labelpad=1)
 
     x = 0
@@ -120,9 +116,9 @@ def plot(out_path=OUT):
     C.set_xticks([t[0] for t in ticks], [t[1] for t in ticks], rotation=27, ha='right', rotation_mode='anchor')
     C.set_yticks([0, .4, .8], ['0', '0.4', '0.8'])
     C.set_ylabel('$\\Omega$ (points)', labelpad=3)
-    C.set_title('Repair overlap ($\\Omega=0$ if additive)', fontweight='bold', pad=2.5)
     clean(C)
-    panel(C, 'c', -.128, 1.06)
+    fig.text(.56, .012, '(c) Repair overlap ($\\Omega=0$ if additive)',
+             ha='center', va='bottom', fontsize=8.0, fontweight='bold')
 
     h = [
         Line2D([], [], marker='o', **al()),

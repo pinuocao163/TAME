@@ -18,7 +18,7 @@ Raw datasets and pre-extracted feature binaries are not bundled in this reposito
 1. **IEMOCAP**: Request access from the SAIL Lab at USC (https://sail.usc.edu/iemocap/). The primary test split holds out Session 5 (31 dialogues, 1,623 utterances; 6 classes), splitting the remaining 120 dialogues 108/12 per seed; `--test-session 1..5` enables 5-fold session rotation.
 2. **MELD**: Download from the official MELD release (https://affective-meld.github.io/). Supported splits are `MELD-F` (official 1,039/114/280), `MELD-C` (SDT cache aligned to official splits, 1,038/114/280), and `MELD-P` (pooled train+valid repartitioned 1,037/115 per seed; 280 test dialogues, 2,610 utterances, 7 classes).
 3. **M3ED**: Request access from the official M3ED repository (https://github.com/AIM3-RUC/RUCM3ED). Pass the original run's `train_series`, `valid_series`, and `test_series` to `scripts/prepare_m3ed.py --series-split-json` to reproduce membership in the fixed 38/7/11 split (685/126/179 dialogues, 4,201 test utterances, 7 classes). A seeded alternative is available when building a fresh split.
-4. **DailyDialog & EmoryNLP**: Two text-only ERC corpora set in advance for testing fixed-offset vs. control calibration (Section 5.3, Table 2, Appendix D.2, Table 9). DailyDialog has 2 speaker roles and 7 emotion classes; EmoryNLP has 7 emotion classes and local speaker indices in first-appearance order per dialogue.
+4. **DailyDialog & EmoryNLP**: Two text-only ERC corpora set in advance for testing fixed-offset vs. control calibration (Section 5.3, Tables 8 and 10, Appendix D.2). DailyDialog has 2 speaker roles and 7 emotion classes; EmoryNLP has 7 emotion classes and local speaker indices in first-appearance order per dialogue.
 
 ## Pickle Schemas
 
