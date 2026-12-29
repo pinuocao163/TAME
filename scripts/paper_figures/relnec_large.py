@@ -1,5 +1,5 @@
 """Figure 3: Reliance (left, open) and necessity (right, filled, 95% CIs) on MELD and IEMOCAP S5.
-Output: relnec_large.pdf at exact ACL column width (3.03 in). Values from Tables 5 and 6."""
+Output: relnec_large.pdf at exact ACL column width (3.03 in). Values from Tables 6 and 7."""
 from pathlib import Path
 import matplotlib as mpl
 mpl.use('Agg')

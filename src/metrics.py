@@ -267,7 +267,7 @@ def non_inferiority_test(ci, margin=0.15):
 
 
 def tost_equivalence_test(ci_90, margin=0.10):
-    """Two one-sided equivalence test: 90% CI strictly within [-margin, +margin] (Table 7b)."""
+    """Two one-sided equivalence test: 90% CI strictly within [-margin, +margin] (Table 8b)."""
     return {
         'margin': float(margin),
         'ci_low_90': float(ci_90['ci_low']),
@@ -294,7 +294,7 @@ def inverse_variance_pool(estimates, z=1.959963984540054):
 
 
 def compute_placement_estimands(i_off, i_on, j_off, j_on, g_off, g_on):
-    """Placement bias gains and step contrasts R and E (Eq. 7 & Appendix C.1)."""
+    """Placement bias gains and step contrasts R and E (Eq. 17 & Appendix C.1)."""
     g_i = i_on - i_off
     g_j = j_on - j_off
     g_g = g_on - g_off
@@ -470,7 +470,7 @@ def check_calibration_protocol(
     reference_offset=None,
     use_prior_as_offset=False,
 ):
-    """Two-part calibration check and failure-inclusive run-budget protocol (Section 4.4, Table 9, Table 10).
+    """Two-part calibration check and failure-inclusive run-budget protocol (Section 4.4, Tables 10 and 11).
 
     Run-budget accounting (excluding the shared intact model, probe-first default):
       - Structural check fails: reject before training probe/control -> K models.
@@ -529,8 +529,9 @@ def check_calibration_protocol(
     calibrated = {k: v - offset_used for k, v in known_reliance.items()} if offset_used is not None else {}
 
     lo, hi = float(borderline_band[0]), float(borderline_band[1])
+    band_center, band_half = 0.5 * (lo + hi), 0.5 * (hi - lo)
     borderline = (
-        [k for k, v in calibrated.items() if k != probe_key and (lo - 1e-12 <= v <= hi + 1e-12)]
+        [k for k, v in calibrated.items() if k != probe_key and abs(v - band_center) <= band_half + 1e-9]
         if accepted
         else []
     )
@@ -622,7 +623,8 @@ def _pathway_decision_rules(reliance, necessity, recovery_all, protocol, fixed_o
     recovery_probe = protocol['rec_probe']
 
     def borderline(costs):
-        return {k for k, cost in costs.items() if low - 1e-12 <= cost <= high + 1e-12}
+        center, half = 0.5 * (low + high), 0.5 * (high - low)
+        return {k for k, cost in costs.items() if abs(cost - center) <= half + 1e-9}
 
     probe_keeps_offset = (protocol['structural_pass']
                           and recovery_probe is not None
@@ -659,7 +661,7 @@ def _pathway_keeps(reliance, necessity, estimates, trained, threshold):
 
 def compare_pathway_decisions(reliance, necessity, recovery_all, protocol, *, fixed_offset=0.20,
                               threshold=0.15, n_seeds=5, ablation_borderline=False):
-    """Decision and training costs for the strategies in Tables 2 and 10c."""
+    """Decision and training costs for the strategies in Tables 3 and 12."""
     keys = set(reliance)
     specs = _pathway_decision_rules(reliance, necessity, recovery_all, protocol, fixed_offset, ablation_borderline)
     rows = {}
@@ -738,7 +740,7 @@ def evaluate_check_suite(
     large_other_cutoff=0.09,
     decision_threshold=0.15,
 ):
-    """Evaluate the two-part check, failure-inclusive budget, and non-probe K>=4 subset (Table 10a & Appendix D.3)."""
+    """Evaluate the two-part check, failure-inclusive budget, and non-probe K>=4 subset (Table 11a & Appendix D.3)."""
     per_setting = []
     for item in settings_list:
         rel_s = item.get('Rel_singles', {})
@@ -765,7 +767,7 @@ def evaluate_check_suite(
                     'pathway': k,
                     'Nec_true': nec_true,
                     'Nec_hat': nec_hat,
-                    'in_borderline': borderline_band[0] - 1e-12 <= nec_hat <= borderline_band[1] + 1e-12,
+                    'in_borderline': abs(nec_hat - 0.5 * (borderline_band[0] + borderline_band[1])) <= 0.5 * (borderline_band[1] - borderline_band[0]) + 1e-9,
                 })
 
         decisions_available = all(rel_s.get(key) is not None for key in other_errors)
@@ -878,7 +880,7 @@ def evaluate_offset_sources(
     probe_threshold=0.08,
     borderline_band=(0.10, 0.20),
 ):
-    """Compare offset sources on pathways other than the probe (Table 10b & Section 5.4)."""
+    """Compare offset sources on pathways other than the probe (Table 11b & Section 5.4)."""
     buckets = {
         'k_ge_4_accepted': [],
         'k_eq_2_accepted': [],
@@ -886,7 +888,7 @@ def evaluate_offset_sources(
         'k_ge_4_rejected': [],
         'k_eq_2_all': [],
     }
-    sources = ('none', 'fixed_offset', 'probe', 'control', 'pooled')
+    sources = ('none', 'fixed_offset', 'corpus_prior', 'probe', 'control', 'pooled')
 
     for item in settings_list:
         rec_s = item['Rec_singles']
@@ -897,6 +899,7 @@ def evaluate_offset_sources(
         eta_pool = res['eta_pool']
         k_count = res['K']
         accepted = res['accepted']
+        ref_offset = item.get('reference_offset')
 
         target_keys = []
         if k_count >= 4:
@@ -912,6 +915,7 @@ def evaluate_offset_sources(
             errs = {
                 'none': abs(rec_k),
                 'fixed_offset': abs(rec_k - float(fixed_offset)),
+                'corpus_prior': abs(rec_k - float(ref_offset)) if ref_offset is not None else None,
                 'probe': abs(rec_k - rec_probe),
                 'control': abs(rec_k - rec_all),
                 'pooled': abs(rec_k - eta_pool),
@@ -923,17 +927,87 @@ def evaluate_offset_sources(
     for bk, rows in buckets.items():
         if not rows:
             continue
+        offsets = {}
+        for src in sources:
+            vals = [r[src] for r in rows if r[src] is not None]
+            if not vals:
+                continue
+            entry = {
+                'mae': float(np.mean(vals)),
+                'max_err': float(np.max(vals)),
+            }
+            if len(vals) != len(rows):
+                entry['n_pathways'] = len(vals)
+            offsets[src] = entry
         summary[bk] = {
             'n_other_pathways': len(rows),
-            'offsets': {
-                src: {
-                    'mae': float(np.mean([r[src] for r in rows])),
-                    'max_err': float(np.max([r[src] for r in rows])),
-                }
-                for src in sources
-            },
+            'offsets': offsets,
         }
     return {'fixed_offset': float(fixed_offset), 'buckets': summary}
+
+
+def evaluate_band_sensitivity(
+    kpath_settings,
+    bands=(0.00, 0.02, 0.03, 0.05),
+    thresholds=None,
+    fixed_offset=0.20,
+):
+    """Evaluate Table 13 decision accuracy across borderline half-widths and thresholds (Appendix D.3)."""
+    if thresholds is None:
+        thresholds = [cent / 100.0 for cent in range(5, 26)]
+    frozen = {
+        name: cfg for name, cfg in kpath_settings.items()
+        if cfg.get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen') == 'frozen'
+    }
+    rows = {}
+    ablation_correct = 0
+    total_decisions = 0
+    for idx, band in enumerate(bands):
+        ctrl_ok = ctrl_not_retrained = fix_ok = tot = 0
+        for cfg in frozen.values():
+            j_score = float(cfg['J'])
+            rel = {k: j_score - float(v) for k, v in cfg['F_singles'].items()}
+            nec = {k: j_score - float(v) for k, v in cfg['T_singles'].items()}
+            eta = float(cfg['T_all'] - cfg['F_all'])
+            probe_key = max(rel, key=rel.get)
+            for tau in thresholds:
+                for key, rel_k in rel.items():
+                    if key == probe_key:
+                        continue
+                    tot += 1
+                    true_keep = nec[key] >= tau - 1e-12
+                    if idx == 0:
+                        ablation_correct += int((rel_k >= tau - 1e-12) == true_keep)
+                    c_hat = rel_k - eta
+                    if band > 0.0 and abs(c_hat - tau) <= band + 1e-9:
+                        c_keep = true_keep
+                    else:
+                        ctrl_not_retrained += 1
+                        c_keep = c_hat >= tau - 1e-12
+                    ctrl_ok += int(c_keep == true_keep)
+                    f_hat = rel_k - float(fixed_offset)
+                    if band > 0.0 and abs(f_hat - tau) <= band + 1e-9:
+                        f_keep = true_keep
+                    else:
+                        f_keep = f_hat >= tau - 1e-12
+                    fix_ok += int(f_keep == true_keep)
+        total_decisions = tot
+        rows[f'{band:.2f}'] = {
+            'control_correct': ctrl_ok,
+            'control_correct_pct': round(100.0 * ctrl_ok / max(tot, 1), 1),
+            'control_not_retrained_pct': round(100.0 * ctrl_not_retrained / max(tot, 1), 1),
+            'fixed_correct': fix_ok,
+            'fixed_correct_pct': round(100.0 * fix_ok / max(tot, 1), 1),
+            'total_decisions': tot,
+        }
+    return {
+        'n_models': len(frozen),
+        'n_thresholds': len(thresholds),
+        'total_decisions': total_decisions,
+        'plain_ablation_correct': ablation_correct,
+        'plain_ablation_correct_pct': round(100.0 * ablation_correct / max(total_decisions, 1), 1),
+        'bands': rows,
+    }
 
 
 def evaluate_validation_frozen_protocol(
@@ -1048,7 +1122,7 @@ def evaluate_validation_frozen_protocol(
              for k in val_rel_singles.keys() - retrained_set if k in val_rec_singles),
             default=None,
         ),
-        'table9c_validation_decision_comparison': comparisons,
+        'table12_validation_decision_comparison': comparisons,
     }
 
 
@@ -1122,7 +1196,7 @@ def _recovery_only_entry(cfg, fixed_offset):
 
 
 def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_thresholds=None, kpath_settings=None):
-    """Evaluate recovery accounts, fixed-offset transfer, redundancy, and Tables 7a and 8."""
+    """Evaluate recovery accounts, fixed-offset transfer, redundancy, and Tables 8a and 9."""
     if sweep_thresholds is None:
         sweep_thresholds = [round(0.12 + 0.01 * i, 2) for i in range(9)]
 
@@ -1306,7 +1380,7 @@ def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_t
         borrowed_hits += int((hb >= threshold) == (est['Nec_b'] >= threshold))
         borrowed_tot += 2
 
-    def _table2_row(names):
+    def _table9_row(names):
         s = _summarize(names)
         if not s or 'none' not in s:
             return None
@@ -1324,7 +1398,7 @@ def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_t
 
     four_path_row = None
     if kpath_settings:
-        # Table 8 includes all three K=4 settings with a frozen encoder.
+        # Table 9 includes all three K=4 settings with a frozen encoder.
         e_plain, e_fix, e_ctrl = [], [], []
         for k_name, cfg in kpath_settings.items():
             encoder = cfg.get('encoder', 'unfrozen' if 'unfrozen' in k_name.lower() else 'frozen')
@@ -1350,15 +1424,15 @@ def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_t
                 'control_plus_pathway_mae': None,
             }
 
-    table2 = {
-        'bias_first_two': _table2_row(first_two),
-        'bias_other_five': _table2_row(other_five),
-        'bias_frozen_attn': _table2_row(frozen_names),
-        'bias_separate_attn': _table2_row(separate_names),
+    table9 = {
+        'bias_first_two': _table9_row(first_two),
+        'bias_other_five': _table9_row(other_five),
+        'bias_frozen_attn': _table9_row(frozen_names),
+        'bias_separate_attn': _table9_row(separate_names),
         'bias_four_pathways': four_path_row,
-        'whole_dynamic': _table2_row(whole_dyn_names),
-        'whole_additive': _table2_row(whole_add_names),
-        'new_set_in_advance': _table2_row(new_names),
+        'whole_dynamic': _table9_row(whole_dyn_names),
+        'whole_additive': _table9_row(whole_add_names),
+        'new_set_in_advance': _table9_row(new_names),
     }
 
     return {
@@ -1378,7 +1452,7 @@ def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_t
             'all_bias': _summarize_redundancy(bias_names),
             'whole_dynamic': _summarize_redundancy(whole_dyn_names),
         },
-        'table2': {k: v for k, v in table2.items() if v is not None},
+        'table9': {k: v for k, v in table9.items() if v is not None},
         'damage_recovery_corr_r_all': r_all,
         'damage_recovery_corr_r_single': r_single,
         'power_law_all': chi_all,
@@ -1457,83 +1531,6 @@ def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000, a
             arm_boot[ak][done:done + bs] = wf1_bs[rows_bs, seed_idx].mean(axis=1)
         done += bs
     return point_scores, arm_boot
-
-
-def paired_decision_flip_rate(intact, retrained, threshold=0.15, n_draws=10000, seed=42):
-    """Fraction of dialogue resamples that change a keep-or-drop decision."""
-    arms = {'intact': intact, 'retrained': retrained}
-    point, draws = _bootstrap_arm_scores(arms, n_draws, seed, crossed=False, arm_keys=tuple(arms))
-    cost = point['intact'] - point['retrained']
-    keep = cost >= threshold - 1e-12
-    sampled_keep = draws['intact'] - draws['retrained'] >= threshold - 1e-12
-    return {'cost': cost, 'keep': keep, 'threshold': threshold, 'flip_rate': float(np.mean(sampled_keep != keep))}
-
-
-def evaluate_protocol_uncertainty(settings, n_draws=10000, seed=42, fixed_offset=0.20,
-                                  threshold=0.15, probe_threshold=0.08, borderline_band=(0.10, 0.20),
-                                  reference_offset=None):
-    """Rerun probe selection, calibration and borderline retraining in each crossed draw."""
-    by_group = {}
-    for index, setting in enumerate(settings.values()):
-        names = tuple(setting['F_singles'])
-        cells = {'J': setting['J'], 'F_all': setting['F_all'], 'T_all': setting['T_all']}
-        for k in names:
-            cells[f'F:{k}'] = setting['F_singles'][k]
-            cells[f'T:{k}'] = setting['T_singles'][k]
-        _, draws = _bootstrap_arm_scores(cells, n_draws, seed + index, arm_keys=tuple(cells))
-        group = by_group.setdefault(setting.get('encoder', 'frozen'), {
-            'accepted': 0, 'setting_draws': 0, 'decisions': 0, 'full_protocol_wrong': 0, 'fixed_wrong': 0,
-            'accepted_calibrated_pathways': 0, 'accepted_calibrated_false_drops': 0,
-            'decisions_with_prior': 0, 'prior_offset_probe_check_wrong': 0, 'probe_offset_prior_check_wrong': 0,
-        })
-        group['setting_draws'] += n_draws
-        group['decisions'] += n_draws * len(names)
-        for d in range(n_draws):
-            rel = {k: draws['J'][d] - draws[f'F:{k}'][d] for k in names}
-            nec = {k: draws['J'][d] - draws[f'T:{k}'][d] for k in names}
-            offset = draws['T_all'][d] - draws['F_all'][d]
-            protocol = check_calibration_protocol(
-                rel, offset, rec_singles={k: rel[k] - nec[k] for k in names},
-                keeps_param_count=setting.get('keeps_param_count', True),
-                shared_upstream_source=setting.get('shared_upstream_source', True),
-                probe_threshold=probe_threshold, borderline_band=borderline_band,
-                n_seeds=len(cells['J']),
-                reference_offset=setting.get('reference_offset', reference_offset),
-            )
-            group['accepted'] += int(protocol['accepted'])
-            if protocol['accepted']:
-                calibrated = set(names) - set(protocol['retrain_individually'])
-                group['accepted_calibrated_pathways'] += len(calibrated)
-                group['accepted_calibrated_false_drops'] += sum(
-                    protocol['calibrated_control'][k] < threshold - 1e-12 <= nec[k] for k in calibrated
-                )
-            comparisons = compare_pathway_decisions(
-                rel, nec, offset, protocol, fixed_offset=fixed_offset, threshold=threshold,
-            )
-            group['full_protocol_wrong'] += comparisons['full_protocol']['wrong']
-            group['fixed_wrong'] += comparisons['fixed']['wrong']
-            if 'prior_as_offset_with_probe_check' in comparisons:
-                group['decisions_with_prior'] += len(names)
-                group['prior_offset_probe_check_wrong'] += comparisons['prior_as_offset_with_probe_check']['wrong']
-                group['probe_offset_prior_check_wrong'] += comparisons['probe_as_offset_with_prior']['wrong']
-    for group in by_group.values():
-        group['acceptance_rate'] = group['accepted'] / group['setting_draws']
-    decisions = sum(group['decisions'] for group in by_group.values())
-    calibrated = sum(group['accepted_calibrated_pathways'] for group in by_group.values())
-    false_drops = sum(group['accepted_calibrated_false_drops'] for group in by_group.values())
-    decisions_with_prior = sum(group['decisions_with_prior'] for group in by_group.values())
-    return {
-        'by_encoder': by_group,
-        'full_protocol_error_rate': sum(group['full_protocol_wrong'] for group in by_group.values()) / decisions,
-        'fixed_offset_error_rate': sum(group['fixed_wrong'] for group in by_group.values()) / decisions,
-        'accepted_calibrated_false_drop_rate': false_drops / calibrated if calibrated else None,
-        'prior_offset_probe_check_error_rate':
-            sum(group['prior_offset_probe_check_wrong'] for group in by_group.values()) / decisions_with_prior
-            if decisions_with_prior else None,
-        'probe_offset_prior_check_error_rate':
-            sum(group['probe_offset_prior_check_wrong'] for group in by_group.values()) / decisions_with_prior
-            if decisions_with_prior else None,
-    }
 
 
 def compare_redundancy_estimators_bootstrap(dialogue_settings, n_draws=10000, alpha=0.05, seed=42):
@@ -1751,7 +1748,7 @@ def evaluate_calibration_reliability_crossed(
     seed=42,
     chunk_size=1000,
 ):
-    """Reliability and keep/drop decision error via 10,000 crossed bootstrap draws resampling both test dialogues and seeds independently (Table 7a & Appendix D.2).
+    """Reliability and keep/drop decision error via 10,000 crossed bootstrap draws resampling both test dialogues and seeds independently (Table 8a & Appendix D.2).
 
     Reports both fixed full-sample reference rates and paired per-draw retrained reference rates.
     """
@@ -1806,7 +1803,7 @@ def evaluate_calibration_reliability(
     n_draws=10000,
     seed=42,
 ):
-    """Reliability and keep/drop decision error (Table 7a).
+    """Reliability and keep/drop decision error (Table 8a).
 
     Uses 10,000 crossed bootstrap draws resampling both test dialogues and seeds independently when
     per-dialogue records or confusion matrices are provided, or falls back to seed-only resampling
@@ -1930,7 +1927,7 @@ def evaluate_kpath_calibration(
     decision_threshold=0.15,
     reference_offset=None,
 ):
-    """Evaluate K-pathway (K=4, K=6, etc.) calibration with control, fixed offset, pooled offset, and protocol (Table 9)."""
+    """Evaluate K-pathway (K=4, K=6, etc.) calibration with control, fixed offset, pooled offset, and protocol (Table 10)."""
     names = list(f_singles.keys())
     rel_singles = {k: float(j_score - f_singles[k]) for k in names}
     nec_singles = {k: float(j_score - t_singles[k]) for k in names}
@@ -2043,7 +2040,7 @@ def evaluate_kpath_calibration(
 
 
 def ablation_error_rule(c_j, eta):
-    """Systematic error -c_J * eta from Proposition 1 (Eq. 12)."""
+    """Systematic error -c_J * eta from Proposition 1 (Eq. 9)."""
     return -c_j * eta
 
 
@@ -2057,7 +2054,7 @@ def proposition1_bounds(c_j, c_s, delta, all_key=None):
 
 
 def local_quadratic_recovery(g_a, g_b, hessian):
-    """Local quadratic model of retraining recovery (Eq. 19, Appendix A.4)."""
+    """Local quadratic model of retraining recovery (Eq. 16, Appendix A.4)."""
     ga = np.asarray(g_a, dtype=np.float64)
     gb = np.asarray(g_b, dtype=np.float64)
     h_mat = np.asarray(hessian, dtype=np.float64)
@@ -2070,7 +2067,7 @@ def local_quadratic_recovery(g_a, g_b, hessian):
 
 
 def branch_stability_bound(candidates, w_g, delta_h):
-    """Fixed-weight GATE stability bound ||z(h') - z(h)||_2 <= D_x * tanh(varrho / 4) (Appendix A.2)."""
+    """Fixed-weight GATE stability bound ||z(h') - z(h)||_2 <= D_x * tanh(varrho / 4) (Eq. 15, Appendix A.2)."""
     candidates = np.asarray(candidates, dtype=np.float64)
     w_g = np.asarray(w_g, dtype=np.float64)
     delta_h = np.asarray(delta_h, dtype=np.float64)

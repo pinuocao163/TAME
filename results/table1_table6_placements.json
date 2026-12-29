@@ -1,6 +1,6 @@
 {
-  "description": "Published 5-seed placement results from Table 1, Table 4, and Table 5 of the paper (W-F1 points).",
-  "table1_and_table5_placements": {
+  "description": "Published 5-seed placement results from Table 1, Table 5, and Table 6 of the paper (W-F1 points).",
+  "table1_and_table6_placements": {
     "wavlm_clip_dynamic_contextualized": [
       {
         "setting": "MELD-F",
@@ -143,18 +143,28 @@
     "wavlm_clip_dynamic_same_turn_attention": [
       {
         "setting": "MELD-F (same-turn expert attention)",
-        "input_zero": 65.68, "input_phi": 66.09,
-        "joint_zero": 65.79, "joint_phi": 66.38,
-        "gate_zero": 65.65, "gate_phi": 66.10,
-        "R": 0.18, "E": -0.14, "nec_experts_whole": 0.28,
+        "input_zero": 65.68,
+        "input_phi": 66.09,
+        "joint_zero": 65.79,
+        "joint_phi": 66.38,
+        "gate_zero": 65.65,
+        "gate_phi": 66.10,
+        "R": 0.18,
+        "E": -0.14,
+        "nec_experts_whole": 0.28,
         "nec_experts_whole_ci95": [0.10, 0.46]
       },
       {
         "setting": "IEMOCAP S5 (same-turn expert attention)",
-        "input_zero": 71.35, "input_phi": 72.00,
-        "joint_zero": 71.50, "joint_phi": 72.34,
-        "gate_zero": 71.21, "gate_phi": 71.88,
-        "R": 0.19, "E": -0.17, "nec_experts_whole": 0.46,
+        "input_zero": 71.35,
+        "input_phi": 72.00,
+        "joint_zero": 71.50,
+        "joint_phi": 72.34,
+        "gate_zero": 71.21,
+        "gate_phi": 71.88,
+        "R": 0.19,
+        "E": -0.17,
+        "nec_experts_whole": 0.46,
         "nec_experts_whole_ci95": [0.25, 0.67]
       }
     ],
@@ -196,7 +206,7 @@
       }
     ]
   },
-  "table4_systems": {
+  "table5_systems": {
     "sdt_cached_external": {
       "PCGNet": {"IEMOCAP": [70.12, 0.19], "MELD-P": [65.86, 0.13]},
       "SDT-1024": {"IEMOCAP": [70.53, 0.17], "MELD-P": [65.27, 0.19]},

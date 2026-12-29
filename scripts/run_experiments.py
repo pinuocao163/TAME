@@ -56,7 +56,7 @@ def build_base_cmd(args, seed, run_name, extra=None, dataset=None, feature_set=N
 
 
 def suite_rq1(args, seeds):
-    """Table 1, Table 5, Fig. 6, Fig. 8b: placements, sparse MoE, context-free experts, controls."""
+    """Table 1, Table 6, Fig. 6, Fig. 8b: placements, sparse MoE, context-free experts, controls."""
     cmds = []
     for seed in seeds:
         for cond in ('dynamic', 'additive'):
@@ -137,7 +137,7 @@ def suite_rq1(args, seeds):
 
 
 def suite_rq2(args, seeds):
-    """Table 6, Table 7, Table 8, Fig. 3, Fig. 4, Fig. 5: reliance vs necessity & shared recovery."""
+    """Table 7, Table 8, Table 9, Fig. 3, Fig. 4, Fig. 5: reliance vs necessity & shared recovery."""
     cmds = []
     for seed in seeds:
         base_tag = f'rq2_{args.dataset}_T11_s{seed}'
@@ -172,7 +172,7 @@ def suite_rq2(args, seeds):
         for label, extra in retrain_specs:
             cmds.append(build_base_cmd(args, seed, f'rq2_{args.dataset}_{label}_s{seed}', extra))
 
-        # Sparse top-2 MoE bias removal (Table 6)
+        # Sparse top-2 MoE bias removal (Table 7)
         if args.dataset == 'M3ED' or args.feature_set in ('sdt', 'cached'):
             continue
         sp_tag = f'rq2_sparse_{args.dataset}_T11_s{seed}'
@@ -196,7 +196,7 @@ def suite_rq2(args, seeds):
 
 
 def suite_source(args, seeds):
-    """Table 6, Table 8, Table 10, Appendix D.1: source controls, placebo, whole-additive, context-free, unfrozen text."""
+    """Table 7, Table 9, Table 11, Appendix D.1: source controls, placebo, whole-additive, context-free, unfrozen text."""
     cmds = []
     for seed in seeds:
         # 1. Frozen attention from single dense FFN
@@ -223,7 +223,7 @@ def suite_source(args, seeds):
                 '--router-summary', r_sum, '--expert-summary', e_sum,
             ]))
 
-        # 2. Separate second-stage attention for router and experts (Tables 6, 8, 10)
+        # 2. Separate second-stage attention for router and experts (Tables 7, 9, 11)
         sep_tag = f'source_sep_{args.dataset}_T11_s{seed}'
         sep_ckpt = os.path.join(args.output_dir, f'{sep_tag}.pt')
         sep_common = [
@@ -257,7 +257,7 @@ def suite_source(args, seeds):
                 '--router-summary', router, '--expert-summary', experts,
             ]))
 
-        # 4. Whole-summary removal with additive experts (equal size, Tables 6, 8, 10)
+        # 4. Whole-summary removal with additive experts (equal size, Tables 7, 9, 11)
         add_tag = f'source_whole_add_{args.dataset}_T11_s{seed}'
         add_ckpt = os.path.join(args.output_dir, f'{add_tag}.pt')
         cmds.append(build_base_cmd(args, seed, add_tag, [
@@ -276,7 +276,7 @@ def suite_source(args, seeds):
         ):
             cmds.append(build_base_cmd(args, seed, f'source_whole_add_{args.dataset}_{label}_s{seed}', extra))
 
-        # 5. Whole-summary removal with additive context-free experts (Table 6 & Table 10)
+        # 5. Whole-summary removal with additive context-free experts (Table 7 & Table 11)
         cf_tag = f'source_whole_add_ctxfree_{args.dataset}_T11_s{seed}'
         cf_ckpt = os.path.join(args.output_dir, f'{cf_tag}.pt')
         cmds.append(build_base_cmd(args, seed, cf_tag, [
@@ -296,7 +296,7 @@ def suite_source(args, seeds):
         ):
             cmds.append(build_base_cmd(args, seed, f'source_whole_add_ctxfree_{args.dataset}_{label}_s{seed}', extra))
 
-        # 6. Bias removal with unfrozen RoBERTa text encoder (Table 6 & Table 10)
+        # 6. Bias removal with unfrozen RoBERTa text encoder (Table 7 & Table 11)
         uf_tag = f'source_unfrozen_{args.dataset}_T11_s{seed}'
         uf_ckpt = os.path.join(args.output_dir, f'{uf_tag}.pt')
         uf_common = [
@@ -404,7 +404,7 @@ def multi_path_commands(args, seeds, suite):
             elif suite == 'sixpath' and dataset == 'MELD':
                 pairs = [('experts', 'first_stage_av')]
             else:
-                raise ValueError('Table 12 pairs require a supported fourpath or sixpath setting')
+                raise ValueError('Table 15 pairs require a supported fourpath or sixpath setting')
             for pair in pairs:
                 full_matrix.extend((arm(seed, set(pair), fixed=True), arm(seed, set(pair))))
     return pathways, intact, fixed, retrained, full_matrix, arm
@@ -564,7 +564,7 @@ def run_calibrated_suite(args, seeds, defaults):
 
 
 def suite_new_corpora(args, seeds):
-    """Table 8, Table 10, Appendix D.2: DailyDialog & EmoryNLP bias removal set in advance."""
+    """Table 9, Table 11, Appendix D.2: DailyDialog & EmoryNLP bias removal set in advance."""
     cmds = []
     for ds in ('DailyDialog', 'EmoryNLP'):
         for seed in seeds:
@@ -593,7 +593,7 @@ def suite_new_corpora(args, seeds):
 
 
 def suite_rq3(args, seeds):
-    """Table 4, Fig. 7, Fig. 8a, Appendix C.2-C.3: heads, component ablations, backbones, conditioning."""
+    """Table 5, Fig. 7, Fig. 8a, Appendix C.2-C.3: heads, component ablations, backbones, conditioning."""
     cmds = []
     for seed in seeds:
         if args.dataset == 'M3ED':
@@ -741,7 +741,7 @@ def parse_args():
     prior = parser.add_mutually_exclusive_group()
     prior.add_argument('--probe-first-offset', type=float, help='Override the known offset for the same corpus and removal')
     prior.add_argument('--no-corpus-prior', action='store_true', help='Run the probe and control without a prior offset')
-    parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 12')
+    parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 15')
     args = parser.parse_args()
     if args.evaluate_test and args.protocol != 'valid':
         parser.error('--evaluate-test requires --protocol valid')

@@ -20,7 +20,7 @@ class OrthogonalDecouplingLoss(nn.Module):
 
 
 class MaskedKLDivLoss(nn.Module):
-    """Dispersion-weighted cross-view KL loss L_view^q (Eq. 16)."""
+    """Dispersion-weighted cross-view KL loss L_view^q (Eq. 14)."""
 
     def __init__(self, reliability_floor=0.2):
         super().__init__()
@@ -44,7 +44,7 @@ class MaskedKLDivLoss(nn.Module):
 
 
 class MaskedEvidentialLoss(nn.Module):
-    """Dirichlet supervision loss L_dir (Eq. 18)."""
+    """Dirichlet supervision loss L_dir (Eq. 13 & Appendix A.1)."""
 
     def __init__(self, kl_weight=1.0):
         super().__init__()
@@ -123,7 +123,7 @@ def _deterministic_orthogonal(dim, seed=1337):
 
 
 class UnfrozenTextEncoder(nn.Module):
-    """End-to-end unfrozen RoBERTa encoder for utterance-level [CLS] features (Table 6 & Table 9)."""
+    """End-to-end unfrozen RoBERTa encoder for utterance-level [CLS] features (Table 7 & Table 10)."""
 
     def __init__(self, model_name='roberta-large', max_length=128):
         super().__init__()
@@ -340,7 +340,7 @@ class RelationalMoELayer(nn.Module):
         self.variant = variant
         self.is_dense_single = variant == 'dense_single'
         self.is_dense_two = variant == 'dense_two_path'
-        # Both dense FFN controls read x + h (Appendix B.1 Table 3 & Appendix C.3).
+        # Both dense FFN controls read x + h (Appendix B.1 Table 4 & Appendix C.3).
         self.expert_cond = 'additive' if (self.is_dense_single or self.is_dense_two) else expert_cond
         self.bias_mode = bias_mode
         self.zero_diag = zero_diag
@@ -965,7 +965,7 @@ class MoEEncoder(nn.Module):
 
 
 class UnimodalGatedFusion(nn.Module):
-    """Per-branch sigmoid gate (Eq. 14) with optional relational bias for K=6 (Appendix D.3)."""
+    """Per-branch sigmoid gate (Eq. 12) with optional relational bias for K=6 (Appendix D.3)."""
 
     def __init__(
         self,
@@ -1055,7 +1055,7 @@ class UnimodalGatedFusion(nn.Module):
 
 
 class MultimodalGatedFusion(nn.Module):
-    """Coordinate-wise view fusion (Eq. 14) with optional relational bias for K=4, K=6 (Appendix D.3)."""
+    """Coordinate-wise view fusion (Eq. 12) with optional relational bias for K=4, K=6 (Appendix D.3)."""
 
     def __init__(
         self,

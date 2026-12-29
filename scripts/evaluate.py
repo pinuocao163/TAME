@@ -25,12 +25,12 @@ from src.metrics import (
     compare_redundancy_estimators_bootstrap,
     crossed_bootstrap_ci,
     crossed_contrast_bootstrap_ci,
+    evaluate_band_sensitivity,
     evaluate_calibration_reliability,
     evaluate_calibration_reliability_crossed,
     evaluate_check_suite,
     evaluate_kpath_calibration,
     evaluate_offset_sources,
-    evaluate_protocol_uncertainty,
     evaluate_ranking_pairs,
     evaluate_recovery_suite,
     evaluate_single_seed_calibration,
@@ -41,7 +41,6 @@ from src.metrics import (
     load_arm_records,
     non_inferiority_test,
     paired_contrast_bootstrap_ci,
-    paired_decision_flip_rate,
     paired_dialogue_bootstrap_ci,
     select_removal_set,
     summarize_protocol_budget,
@@ -112,10 +111,6 @@ def cmd_compare(args):
     paired = paired_dialogue_bootstrap_ci(arm_a, arm_b, n_draws=args.draws, alpha=alpha, seed=args.seed)
     crossed = crossed_bootstrap_ci(arm_a, arm_b, n_draws=args.draws, alpha=alpha, seed=args.seed)
     out = {'alpha': alpha, 'paired': paired, 'crossed': crossed}
-    if args.decision_threshold is not None:
-        out['paired_decision_flip'] = paired_decision_flip_rate(
-            arm_a, arm_b, threshold=args.decision_threshold, n_draws=args.draws, seed=args.seed,
-        )
     if args.ni_margin is not None:
         out['non_inferiority_paired'] = non_inferiority_test(paired, margin=args.ni_margin)
         out['non_inferiority_crossed'] = non_inferiority_test(crossed, margin=args.ni_margin)
@@ -202,7 +197,8 @@ def cmd_recovery_accounts(args):
                         totals[key] += row[key]
                     errors = [value for value in (totals['max_error'], row['max_error']) if value is not None]
                     totals['max_error'] = max(errors) if totals['calibrated_pathways'] else None
-        result['table9c_decision_comparison'] = grouped
+        result['table12_decision_comparison'] = grouped
+        result['table13_band_sensitivity'] = evaluate_band_sensitivity(kp_data, fixed_offset=fixed_off)
         result['tolerance_sweep'] = replay_tolerances(kp_out, kp_data, args, fixed_off)
         result['kpath_budget'] = summarize_protocol_budget(list(kp_out.values()), min_k=3)
         result['ranking_pairs'] = evaluate_ranking_pairs(kp_data)
@@ -483,23 +479,13 @@ def cmd_protocol_check(args):
         probe_threshold=args.probe_threshold,
         borderline_band=(args.borderline_low, args.borderline_high),
     )
-    return {'table9a_check': check_res, 'table9b_offset_sources': offset_res}
+    return {'table11a_check': check_res, 'table11b_offset_sources': offset_res}
 
 
-def cmd_protocol_bootstrap(args):
-    with open(args.dialogue_arms_json, encoding='utf-8') as stream:
-        specs = json.load(stream)
-    with (REPO_ROOT / 'configs' / 'datasets.json').open(encoding='utf-8') as stream:
-        bias_priors = json.load(stream)['defaults']['bias_probe_priors']
-    for setting in specs.values():
-        if args.probe_first_offset is None and setting.get('corpus') in bias_priors:
-            setting.setdefault('reference_offset', bias_priors[setting['corpus']])
-        for key in ('J', 'F_all', 'T_all'):
-            setting[key] = load_arm_records(setting[key])
-        for key in ('F_singles', 'T_singles'):
-            setting[key] = {pathway: load_arm_records(paths) for pathway, paths in setting[key].items()}
-    return evaluate_protocol_uncertainty(specs, n_draws=args.draws, seed=args.seed,
-                                         reference_offset=args.probe_first_offset)
+def _parse_drop_spec(spec):
+    if spec in (None, '', 'none'):
+        return []
+    return list(spec.split('+')) if isinstance(spec, str) else list(spec)
 
 
 def cmd_design_summary(args):
@@ -523,7 +509,7 @@ def cmd_design_summary(args):
             reference_offset=valid.get('reference_offset'),
         )
     designs, joint_rows = {}, {}
-    for name, published in data['table10_designs'].items():
+    for name, published in data['table14_designs'].items():
         arm = kpath[name]
         nec = {key: arm['J'] - score for key, score in arm['T_singles'].items()}
         rel = {key: arm['J'] - score for key, score in arm['F_singles'].items()}
@@ -536,15 +522,21 @@ def cmd_design_summary(args):
             shared_upstream_source=arm.get('shared_upstream_source', True),
             reference_offset=arm.get('reference_offset'),
         )
-        pairs = {frozenset(pair.split('+')): row for pair, row in data['table11_joint_removals'].get(name, {}).items()}
+        pairs = {frozenset(pair.split('+')): row for pair, row in data['table15_joint_removals'].get(name, {}).items()}
         full, full_steps = select_removal_set(nec, lambda pair: pairs[pair]['Nec'], skip_by_single_sum=True)
 
         def replay_design(check):
             recovered = set(check['retrain_individually'])
             accepted = check['accepted']
             cost = {key: nec[key] if key in recovered else rel[key] - offset for key in rel}
+
+            def _joint_cost(pair):
+                if pair in pairs:
+                    return pairs[pair]['Rel'] - offset if accepted else pairs[pair]['Nec']
+                return sum(cost[key] for key in pair)
+
             dropped, steps = select_removal_set(
-                cost, lambda pair: pairs[pair]['Rel'] - offset if accepted else pairs[pair]['Nec'],
+                cost, _joint_cost,
                 skip_by_single_sum=not accepted,
             )
             joint = sum(len(step['candidate']) > 1 and 'reason' not in step for step in steps) if not accepted else 0
@@ -568,9 +560,13 @@ def cmd_design_summary(args):
         protocol_runs = sum(model_counts.values()) * n_seeds
         designs[name] = {
             'full_dropped': full, 'protocol_dropped': decisions,
-            'matches_published_designs': full == [published['full_drop']] and decisions == [published['protocol_drop']],
+            'matches_published_designs': (
+                full == _parse_drop_spec(published['full_drop'])
+                and decisions == _parse_drop_spec(published['protocol_drop'])
+            ),
             'full_runs_through_final_design': full_runs,
             'protocol_runs_through_final_design': protocol_runs,
+            'published_stepwise_runs': published.get('stepwise_runs'),
             'full_decision_runs': len(nec) * n_seeds,
             'protocol_decision_runs': plan['protocol_runs'],
             'full_training_models': {'single': len(nec), 'joint': full_joint_fits},
@@ -582,6 +578,7 @@ def cmd_design_summary(args):
             'protocol_skips_control_at_probe': plan['control_skipped_after_probe'],
             'published_full_gpu_hours': published['full_hours'],
             'published_protocol_gpu_hours': published['protocol_hours'],
+            'published_stepwise_gpu_hours': published.get('stepwise_hours'),
             'matches_published_runs': full_runs == published['full_runs'] and protocol_runs == published['protocol_runs'],
         }
         if pairs:
@@ -592,7 +589,7 @@ def cmd_design_summary(args):
                 for pair, row in pairs.items()
             }
 
-    acts = data['table12_dialogue_acts']
+    acts = data['table16_dialogue_acts']
     rel, nec = acts['Rel_singles'], acts['Nec_singles']
     offset = acts['Rel_all'] - acts['Nec_all']
     act_seeds = acts['n_seeds']
@@ -601,10 +598,10 @@ def cmd_design_summary(args):
     )
     act_recovered = set(act_plan['retrain_individually'])
     act_protocol_cost = {key: nec[key] if key in act_recovered else rel[key] - offset for key in rel}
-    table12 = {}
+    table16 = {}
     for key, reliance in rel.items():
         cost = act_protocol_cost[key]
-        table12[key] = {'Nec': nec[key], 'Nec_hat': reliance - offset, 'keep': cost >= 0.15 - 1e-12}
+        table16[key] = {'Nec': nec[key], 'Nec_hat': reliance - offset, 'keep': cost >= 0.15 - 1e-12}
     act_pairs = {frozenset(pair.split('+')): row for pair, row in acts.get('joint_removals', {}).items()}
     act_full_drop, act_full_steps = select_removal_set(
         nec,
@@ -629,8 +626,8 @@ def cmd_design_summary(args):
         'protocol_runs_through_final_design': act_proto_runs,
         'savings_pct': 100.0 * (act_full_runs - act_proto_runs) / act_full_runs,
         'matches_published_designs': (
-            act_full_drop == [acts.get('full_drop', 'layer_4')]
-            and act_proto_drop == [acts.get('protocol_drop', 'layer_4')]
+            act_full_drop == _parse_drop_spec(acts.get('full_drop', 'layer_4'))
+            and act_proto_drop == _parse_drop_spec(acts.get('protocol_drop', 'layer_4'))
         ),
         'matches_published_runs': (
             act_full_runs == acts.get('full_final_runs', 25)
@@ -643,37 +640,46 @@ def cmd_design_summary(args):
         'full_runs_through_final_design', 'protocol_runs_through_final_design',
         'full_decision_runs', 'protocol_decision_runs',
     )}
-    totals['full_gpu_hours'] = round(sum(row['published_full_gpu_hours'] for row in designs.values()), 2)
-    totals['protocol_gpu_hours'] = round(sum(row['published_protocol_gpu_hours'] for row in designs.values()), 2)
+    def _round_hours(values):
+        return round(sum(values) + 1e-9, 2)
+
+    totals['full_gpu_hours'] = _round_hours(row['published_full_gpu_hours'] for row in designs.values())
+    totals['protocol_gpu_hours'] = _round_hours(row['published_protocol_gpu_hours'] for row in designs.values())
+    totals['stepwise_runs'] = sum(row['published_stepwise_runs'] for row in designs.values() if row['published_stepwise_runs'] is not None)
+    totals['stepwise_gpu_hours'] = _round_hours(row['published_stepwise_gpu_hours'] for row in designs.values() if row['published_stepwise_gpu_hours'] is not None)
     frozen_designs = [row for name, row in designs.items() if 'unfrozen' not in name.lower()]
-    totals['frozen_full_gpu_hours'] = round(sum(row['published_full_gpu_hours'] for row in frozen_designs), 2)
-    totals['frozen_protocol_gpu_hours'] = round(sum(row['published_protocol_gpu_hours'] for row in frozen_designs), 2)
+    totals['frozen_full_runs'] = sum(row['full_runs_through_final_design'] for row in frozen_designs)
+    totals['frozen_protocol_runs'] = sum(row['protocol_runs_through_final_design'] for row in frozen_designs)
+    totals['frozen_full_gpu_hours'] = _round_hours(row['published_full_gpu_hours'] for row in frozen_designs)
+    totals['frozen_protocol_gpu_hours'] = _round_hours(row['published_protocol_gpu_hours'] for row in frozen_designs)
+    totals['frozen_stepwise_runs'] = sum(row['published_stepwise_runs'] for row in frozen_designs if row['published_stepwise_runs'] is not None)
+    totals['frozen_stepwise_gpu_hours'] = _round_hours(row['published_stepwise_gpu_hours'] for row in frozen_designs if row['published_stepwise_gpu_hours'] is not None)
     totals['cold_start'] = {key: sum(row['cold_start'][key] for row in designs.values())
                             for key in ('decision_runs', 'final_runs')}
-    totals['cold_start']['published_gpu_hours'] = data.get('table11_cold_start_reported', {}).get('gpu_hours')
+    totals['cold_start']['published_gpu_hours'] = data.get('table14_cold_start_reported', {}).get('gpu_hours')
     strategy_totals = {}
     for setting in validation_replay.values():
-        for strategy, row in setting['table9c_validation_decision_comparison'].items():
+        for strategy, row in setting['table12_validation_decision_comparison'].items():
             keys = ('pathways', 'training_runs', 'agree_with_val_full_retrain', 'agree_with_test_full_retrain',
                     'correct_on_full_protocol_calibrated_pathways', 'full_protocol_calibrated_pathways')
             totals_for_strategy = strategy_totals.setdefault(strategy, dict.fromkeys(keys, 0))
             for key in keys:
                 totals_for_strategy[key] += row[key]
     return {
-        'table10_designs': designs,
-        'table10_totals': totals,
-        'table11_joint_removals': joint_rows,
-        'table11_k4_pair_mae': float(np.mean([abs(row['Nec_hat'] - row['Nec']) for name, rows in joint_rows.items()
+        'table13_band_sensitivity': evaluate_band_sensitivity(kpath),
+        'table14_designs': designs,
+        'table14_totals': totals,
+        'table15_joint_removals': joint_rows,
+        'table15_k4_pair_mae': float(np.mean([abs(row['Nec_hat'] - row['Nec']) for name, rows in joint_rows.items()
                                               if name in ('MELD-F_K4', 'S5_K4') for row in rows.values()])),
         'joint_removal_mae_including_k6': float(np.mean(pair_errors)),
-        'table12_dialogue_acts': {'protocol': act_plan, 'pathways': table12, 'design': act_design},
+        'table16_dialogue_acts': {'protocol': act_plan, 'pathways': table16, 'design': act_design},
         'validation_locked_reported': data['validation_locked'],
-        'table9c_validation_locked_reported': data.get('table9c_validation_locked_reported'),
+        'table12_validation_locked_reported': data.get('table12_validation_locked_reported'),
         'validation_locked_rounded_replay': {
             'strategy_totals': strategy_totals,
             'settings': validation_replay,
         } if validation_replay else None,
-        'protocol_bootstrap_reported': data.get('protocol_bootstrap_reported'),
     }
 
 
@@ -826,7 +832,6 @@ def parse_args():
     p_cmp.add_argument('--draws', type=int, default=10000)
     p_cmp.add_argument('--bonferroni-m', type=int, default=1)
     p_cmp.add_argument('--ni-margin', type=float, default=None)
-    p_cmp.add_argument('--decision-threshold', type=float, help='Decision flip rate when arm A is intact and arm B is retrained')
     p_cmp.add_argument('--tost-margin', type=float, default=None)
     p_cmp.add_argument('--seed', type=int, default=42)
 
@@ -893,15 +898,9 @@ def parse_args():
     p_chk.add_argument('--borderline-low', type=float, default=0.10)
     p_chk.add_argument('--borderline-high', type=float, default=0.20)
 
-    p_protocol_boot = sub.add_parser('protocol-bootstrap')
-    p_protocol_boot.add_argument('--dialogue-arms-json', required=True)
-    p_protocol_boot.add_argument('--draws', type=int, default=10000)
-    p_protocol_boot.add_argument('--seed', type=int, default=42)
-    p_protocol_boot.add_argument('--probe-first-offset', type=float, help='Use an established prior offset in each draw')
-
     p_design = sub.add_parser('design-summary')
-    p_design.add_argument('--input-json', default=str(REPO_ROOT / 'results' / 'table10_table12_designs.json'))
-    p_design.add_argument('--kpath-json', default=str(REPO_ROOT / 'results' / 'table8_kpath_summary.json'))
+    p_design.add_argument('--input-json', default=str(REPO_ROOT / 'results' / 'table12_table16_designs.json'))
+    p_design.add_argument('--kpath-json', default=str(REPO_ROOT / 'results' / 'table10_kpath_summary.json'))
 
     p_ss = sub.add_parser('single-seed')
     p_ss.add_argument('--input-json', required=True)
@@ -962,7 +961,6 @@ def main():
         'structural-check': cmd_structural_check,
         'val-frozen-protocol': cmd_val_frozen_protocol,
         'protocol-check': cmd_protocol_check,
-        'protocol-bootstrap': cmd_protocol_bootstrap,
         'design-summary': cmd_design_summary,
         'single-seed': cmd_single_seed,
         'subsets': cmd_subsets,

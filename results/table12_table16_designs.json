@@ -1,37 +1,71 @@
 {
-  "source": "Appendix D.3-D.4 of the paper. Reported summaries in weighted F1 points, without predictions or per-seed scores.",
+  "source": "Tables 3 and 12-16 (Appendix D.3-D.4) of the paper. Reported summaries in weighted F1 points, without predictions or per-seed scores.",
   "validation_locked": {
     "agree_validation_locked_full_retrain": 26,
-    "agree_test_full_retrain": 25,
-    "correct": 25,
+    "agree_test_full_retrain": 24,
     "pathways": 26,
-    "correct_calibrated": 12,
     "calibrated_pathways": 12,
-    "largest_calibrated_test_error": 0.07,
-    "frozen_encoder_runs": 50,
-    "unfrozen_encoder_runs": 40,
-    "exception": {
-      "setting": "S5_unfrozen_K4",
-      "pathway": "view_fusion",
-      "validation_nec": 0.13,
-      "test_nec": 0.16,
-      "experts_validation_nec": 0.06,
-      "single_validation_sum": 0.19,
-      "skipped_by_single_sum_rule": true,
-      "posthoc_retrained_validation_cost_excluded": 0.41,
-      "validation_paired_dialogue_flip_rate": 0.412
-    },
+    "validation_calibrated_max_error": 0.04,
+    "frozen_encoder_decision_runs": 50,
+    "unfrozen_encoder_decision_runs": 40,
     "decision_runs": 90,
-    "final_runs": 105,
-    "final_gpu_hours": 24.98,
-    "matching_final_designs": 6
+    "frozen_validation_locked_full_runs": 90,
+    "frozen_validation_locked_full_gpu_hours": 7.25,
+    "frozen_validation_locked_protocol_runs": 70,
+    "frozen_validation_locked_protocol_gpu_hours": 5.5,
+    "exceptions": [
+      {
+        "setting": "M3ED_K4",
+        "pathway": "experts",
+        "validation_nec": 0.09,
+        "test_nec": 0.19
+      },
+      {
+        "setting": "S5_unfrozen_K4",
+        "pathway": "view_fusion",
+        "validation_nec": 0.13,
+        "test_nec": 0.16
+      }
+    ]
   },
-  "table10_designs": {
+  "table12_validation_locked_reported": {
+    "columns": ["decision_runs", "agree_val_full_retrain_of_26", "agree_test_full_retrain_of_26"],
+    "retrain_all": [130, 26, 24],
+    "ablation": [0, 14, 16],
+    "drop_lowest_ranked": [0, 20, 20],
+    "fixed": [35, 21, 21],
+    "corpus_prior_without_check": [25, 23, 23],
+    "control_without_check": [50, 24, 22],
+    "probe_as_offset_no_prior": [60, 23, 21],
+    "probe_as_offset_with_prior": [85, 24, 22],
+    "prior_as_offset_with_probe_check": [80, 26, 24],
+    "full_protocol": [90, 26, 24],
+    "test_calibration_only_pathways": 12,
+    "test_calibration_only_correct": {
+      "ablation": 7,
+      "drop_lowest_ranked": 9,
+      "full_protocol": 12
+    }
+  },
+  "table13_band_sensitivity_reported": {
+    "n_pathways": 14,
+    "n_thresholds": 21,
+    "total_decisions": 294,
+    "plain_ablation_correct_pct": 59.9,
+    "columns": ["control_correct_pct", "control_not_retrained_pct", "fixed_0.20_correct_pct"],
+    "0.00": [92.5, 100.0, 82.0],
+    "0.02": [99.7, 80.3, 87.4],
+    "0.03": [100.0, 73.8, 89.8],
+    "0.05": [100.0, 62.6, 94.6]
+  },
+  "table14_designs": {
     "MELD-F_K4": {
       "full_runs": 20,
       "protocol_runs": 20,
+      "stepwise_runs": 10,
       "full_hours": 1.7,
       "protocol_hours": 1.7,
+      "stepwise_hours": 0.85,
       "full_drop": "experts",
       "protocol_drop": "experts",
       "full_cost": 0.09,
@@ -41,8 +75,10 @@
     "S5_K4": {
       "full_runs": 25,
       "protocol_runs": 15,
-      "full_hours": 1.38,
-      "protocol_hours": 0.83,
+      "stepwise_runs": 10,
+      "full_hours": 1.375,
+      "protocol_hours": 0.825,
+      "stepwise_hours": 0.55,
       "full_drop": "experts",
       "protocol_drop": "experts",
       "full_cost": 0.06,
@@ -52,8 +88,10 @@
     "M3ED_K4": {
       "full_runs": 20,
       "protocol_runs": 10,
+      "stepwise_runs": 5,
       "full_hours": 1.9,
       "protocol_hours": 0.95,
+      "stepwise_hours": 0.475,
       "full_drop": "none",
       "protocol_drop": "none",
       "full_cost": 0.0,
@@ -63,8 +101,10 @@
     "MELD-F_K6": {
       "full_runs": 35,
       "protocol_runs": 20,
-      "full_hours": 2.98,
+      "stepwise_runs": 15,
+      "full_hours": 2.975,
       "protocol_hours": 1.7,
+      "stepwise_hours": 1.275,
       "full_drop": "experts+first_stage_av",
       "protocol_drop": "experts+first_stage_av",
       "full_cost": 0.14,
@@ -74,8 +114,10 @@
     "MELD-F_unfrozen_K4": {
       "full_runs": 20,
       "protocol_runs": 20,
+      "stepwise_runs": 10,
       "full_hours": 8.6,
       "protocol_hours": 8.6,
+      "stepwise_hours": 4.3,
       "full_drop": "experts",
       "protocol_drop": "experts",
       "full_cost": 0.05,
@@ -85,8 +127,10 @@
     "S5_unfrozen_K4": {
       "full_runs": 20,
       "protocol_runs": 20,
+      "stepwise_runs": 10,
       "full_hours": 11.2,
       "protocol_hours": 11.2,
+      "stepwise_hours": 5.6,
       "full_drop": "experts",
       "protocol_drop": "experts",
       "full_cost": 0.06,
@@ -94,7 +138,12 @@
       "protocol_decision_runs": 20
     }
   },
-  "table11_joint_removals": {
+  "table14_cold_start_reported": {
+    "decision_runs": 100,
+    "final_runs": 115,
+    "gpu_hours": 29.93
+  },
+  "table15_joint_removals": {
     "MELD-F_K4": {
       "router+experts": {"Rel": 0.66, "Nec": 0.53},
       "router+first_stage": {"Rel": 0.8, "Nec": 0.62},
@@ -118,7 +167,7 @@
       "experts+first_stage_av": {"Rel": 0.28, "Nec": 0.14}
     }
   },
-  "table12_dialogue_acts": {
+  "table16_dialogue_acts": {
     "Rel_singles": {"layer_1": 0.44, "layer_2": 0.39, "layer_3": 0.23, "layer_4": 0.18},
     "Nec_singles": {"layer_1": 0.28, "layer_2": 0.21, "layer_3": 0.08, "layer_4": 0.05},
     "Rel_all": 0.96,
@@ -134,49 +183,6 @@
     "protocol_drop": "layer_4",
     "n_seeds": 5
   },
-  "protocol_bootstrap_reported": {
-    "draws": 10000,
-    "frozen_acceptance_rate": 0.826,
-    "unfrozen_acceptance_rate": 0.285,
-    "frozen_acceptance_rate_15_seed_intact_probe_control": 0.958,
-    "unfrozen_acceptance_rate_15_seed_intact_probe_control": 0.184,
-    "protocol_error_rate": 0.021,
-    "fixed_offset_error_rate": 0.131,
-    "prior_offset_probe_check_error_rate": 0.029,
-    "probe_offset_prior_check_error_rate": 0.034,
-    "accepted_calibrated_false_drop_rate": 0.013,
-    "accepted_calibrated_false_drop_ci95": [0.004, 0.029]
-  },
-  "table9c_validation_locked_reported": {
-    "columns": ["decision_runs", "final_runs", "gpu_hours", "agree_test_full_retrain_of_26"],
-    "retrain_all": [130, 140, 27.75, 25],
-    "retrain_all_test_oracle": 26,
-    "full_protocol_agree_val_locked_retrain_all": 26,
-    "ablation": [0, 0, 0.0, 16],
-    "drop_lowest_ranked": [0, 30, 6.55, 20],
-    "fixed": [35, 50, 9.93, 22],
-    "fixed_with_probe": [100, 105, 25.18, 23],
-    "corpus_prior_without_check": [25, 50, 9.78, 24],
-    "control_without_check": [50, 75, 18.28, 23],
-    "probe_as_offset_no_prior": [60, 80, 16.48, 22],
-    "probe_as_offset_with_prior": [85, 95, 24.23, 23],
-    "prior_as_offset_with_probe_check": [80, 95, 24.08, 25],
-    "full_protocol": [90, 105, 24.98, 25],
-    "agree_val_full_retrain_of_26": {
-      "retrain_all": 26,
-      "ablation": 14,
-      "fixed": 21,
-      "fixed_with_probe": 24,
-      "control_without_check": 24,
-      "probe_as_offset_no_prior": 23,
-      "probe_as_offset_with_prior": 24,
-      "full_protocol": 26
-    },
-    "calibration_only_pathways": 12,
-    "calibration_only_correct": {"ablation": 7, "drop_lowest_ranked": 9, "fixed_with_probe": 12, "full_protocol": 12},
-    "frozen_18_correct": {"ablation": 13, "drop_lowest_ranked": 15, "fixed_with_probe": 16, "probe_as_offset_with_prior": 16, "full_protocol": 18}
-  },
-  "table11_cold_start_reported": {"decision_runs": 100, "final_runs": 115, "gpu_hours": 29.93},
   "validation_locked_26_pathways": {
     "MELD-F_K4": {
       "reference_offset": 0.17,

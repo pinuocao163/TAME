@@ -1,5 +1,5 @@
 """Figure 4: Recovery against ablation damage for the 21 bias removals across 7 settings.
-Output: recovery_large.pdf at exact ACL column width (3.03 in). Values from Table 6."""
+Output: recovery_large.pdf at exact ACL column width (3.03 in). Values from Table 7."""
 from pathlib import Path
 import matplotlib as mpl
 mpl.use('Agg')
@@ -23,11 +23,11 @@ mpl.rcParams.update({
 BIAS = {
     'MELD':   ((.45, .22, .70), (.27, .08, .55), (.18, .14, .15)),
     'IEMO':   ((.65, .34, 1.00), (.37, .11, .75), (.28, .23, .25)),
-    'MELD-c': ((.38, .18, .60), (.20, .04, .46), (.18, .14, .14)),
-    'IEMO-c': ((.60, .35, .94), (.33, .06, .68), (.27, .29, .26)),
-    'M3ED':   ((.62, .34, .95), (.32, .09, .67), (.30, .25, .28)),
-    'MELD-s': ((.35, .21, .59), (.20, .06, .45), (.15, .15, .14)),
-    'IEMO-s': ((.58, .31, .86), (.30, .09, .60), (.28, .22, .26)),
+    'MELD-c': ((.38, .21, .60), (.20, .04, .46), (.18, .17, .14)),
+    'IEMO-c': ((.60, .36, .94), (.33, .06, .68), (.27, .30, .26)),
+    'M3ED':   ((.58, .33, .95), (.32, .09, .67), (.26, .24, .28)),
+    'MELD-s': ((.35, .18, .60), (.20, .06, .45), (.15, .12, .15)),
+    'IEMO-s': ((.57, .30, .86), (.30, .09, .60), (.27, .21, .26)),
 }
 
 

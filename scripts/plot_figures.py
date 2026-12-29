@@ -325,7 +325,7 @@ def main():
     if args.published:
         destination = Path(args.out_dir)
         destination.mkdir(parents=True, exist_ok=True)
-        names = ('relnec_large', 'recovery_large', 'calibration_all_large', 'dynseeds', 'placement_extra', 'controls')
+        names = ('relnec_large', 'recovery_large', 'calibration_costs', 'dynseeds', 'placement_extra', 'controls')
         for name in names:
             with matplotlib.rc_context():
                 source = Path(__file__).with_name('paper_figures') / f'{name}.py'

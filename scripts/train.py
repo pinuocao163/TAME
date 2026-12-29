@@ -698,7 +698,7 @@ def parse_args():
     parser.add_argument('--fixed-bias', action='store_true')
     parser.add_argument('--permute-speakers', action='store_true')
 
-    # K=4 and K=6 added relational-bias pathways (Appendix D.3, Table 8)
+    # K=4 and K=6 added relational-bias pathways (Appendix D.3, Table 10)
     parser.add_argument('--stage1-bias', action='store_true')
     parser.add_argument('--stage1-summary', default='phi', choices=['phi', 'zero'])
     parser.add_argument('--stage1-text-summary', default=None, choices=['phi', 'zero'])

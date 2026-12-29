@@ -1,6 +1,6 @@
-"""Figure 5: Plain ablation vs. calibrated estimates for (a) removal costs, (b) redundancy,
-and (c) repair overlap Omega across bias and whole-summary removals.
-Output: calibration_all_large.pdf at exact ACL column width (3.03 in). Values from Table 6."""
+"""Figure 5: Plain ablation vs. calibrated estimates for (a) removal costs and (b) redundancy,
+across bias and whole-summary removals.
+Output: calibration_costs.pdf at exact ACL column width (3.03 in). Values from the recovery table."""
 from pathlib import Path
 import matplotlib as mpl
 mpl.use('Agg')
@@ -26,18 +26,16 @@ mpl.rcParams.update({
 BIAS = {
     'MELD':   ((.45, .22, .70), (.27, .08, .55), (.18, .14, .15)),
     'IEMO':   ((.65, .34, 1.00), (.37, .11, .75), (.28, .23, .25)),
-    'MELD-c': ((.38, .18, .60), (.20, .04, .46), (.18, .14, .14)),
-    'IEMO-c': ((.60, .35, .94), (.33, .06, .68), (.27, .29, .26)),
-    'M3ED':   ((.62, .34, .95), (.32, .09, .67), (.30, .25, .28)),
-    'MELD-s': ((.35, .21, .59), (.20, .06, .45), (.15, .15, .14)),
-    'IEMO-s': ((.58, .31, .86), (.30, .09, .60), (.28, .22, .26)),
+    'MELD-c': ((.38, .21, .60), (.20, .04, .46), (.18, .17, .14)),
+    'IEMO-c': ((.60, .36, .94), (.33, .06, .68), (.27, .30, .26)),
+    'M3ED':   ((.58, .33, .95), (.32, .09, .67), (.26, .24, .28)),
+    'MELD-s': ((.35, .18, .60), (.20, .06, .45), (.15, .12, .15)),
+    'IEMO-s': ((.57, .30, .86), (.30, .09, .60), (.27, .21, .26)),
 }
 WHOLE = {
     'MELD': ((.74, .47, 1.02), (.33, -.12, .54), (.41, .59, .48)),
     'IEMO': ((.91, .58, 1.37), (.38, -.17, .76), (.53, .75, .61)),
 }
-OMEGA = {'MELD': .17, 'IEMO': .26, 'MELD-c': .18, 'IEMO-c': .30, 'M3ED': .27, 'MELD-s': .16, 'IEMO-s': .24}
-OMEGA_W = {'MELD': .52, 'IEMO': .67}
 
 
 def clean(ax):
@@ -47,10 +45,9 @@ def clean(ax):
 
 
 def plot(out_path=OUT):
-    fig = plt.figure(figsize=(W, 2.85))
-    A = fig.add_axes([.128, .575, .365, .295])
-    B = fig.add_axes([.620, .575, .370, .295])
-    C = fig.add_axes([.128, .155, .862, .255])
+    fig = plt.figure(figsize=(W, 1.80))
+    A = fig.add_axes([.128, .325, .365, .460])
+    B = fig.add_axes([.620, .325, .370, .460])
 
     al = lambda: dict(ls='none', mfc='white', mec=RED, mew=1, ms=4.3)
     ar = lambda ax, x, a, b: ax.annotate(
@@ -92,33 +89,9 @@ def plot(out_path=OUT):
     for ax, t, l in ((A, 'Removal costs', 'a'), (B, 'Redundancy', 'b')):
         ax.set_xlabel('Retrained (points)', labelpad=1.5)
         clean(ax)
-        ax.text(.5, -.34, f'({l}) {t}', transform=ax.transAxes,
+        ax.text(.5, -.42, f'({l}) {t}', transform=ax.transAxes,
                 ha='center', va='top', fontsize=8.0, fontweight='bold')
     A.set_ylabel('Estimate (points)', labelpad=1)
-
-    x = 0
-    ticks = []
-    for D, c, mk in ((OMEGA, NAVY, 'o'), (OMEGA_W, GOLD, 'D')):
-        for k, v in D.items():
-            C.plot([x, x], [0, v], color=c, lw=1.7, solid_capstyle='butt', zorder=2)
-            C.plot(x, v, mk, color=c, ms=5, mec='white', mew=.5, zorder=3)
-            C.text(x, v + .065, f'{v:.2f}', ha='center', color=INK, fontsize=7.4)
-            ticks.append((x, k))
-            x += 1
-        x += .25
-
-    C.axvspan(6.62, 9, color='#FBF6EC', zorder=0)
-    C.axhline(0, color=RED, lw=.8, ls=(0, (3, 2)))
-    C.set_xlim(-.5, 8.75)
-    C.set_ylim(0, .92)
-    C.text(3, .70, 'Bias removal (7 settings)', ha='center', color=NAVY, fontweight='bold')
-    C.text(6.72, .755, 'Whole', color=GOLD, fontweight='bold')
-    C.set_xticks([t[0] for t in ticks], [t[1] for t in ticks], rotation=27, ha='right', rotation_mode='anchor')
-    C.set_yticks([0, .4, .8], ['0', '0.4', '0.8'])
-    C.set_ylabel('$\\Omega$ (points)', labelpad=3)
-    clean(C)
-    fig.text(.56, .012, '(c) Repair overlap ($\\Omega=0$ if additive)',
-             ha='center', va='bottom', fontsize=8.0, fontweight='bold')
 
     h = [
         Line2D([], [], marker='o', **al()),

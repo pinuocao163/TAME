@@ -15,7 +15,7 @@ def _non_bias_param_shapes(model):
 
 
 def inspect_structural_check(model_intact, retrained_models=None, removal_kind='bias'):
-    """Executable pre-training computational-graph structural check (Section 4.4 & Table 10a).
+    """Executable pre-training computational-graph structural check (Section 4.4 & Table 11a).
 
     Checks two architecture-level conditions strictly before training or inspecting any scores:
       1. keeps_param_count: every retrained single-pathway removal model preserves the intact

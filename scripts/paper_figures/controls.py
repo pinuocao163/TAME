@@ -57,22 +57,22 @@ def clean(ax):
 
 def plot(out_path=OUT):
     fig = plt.figure(figsize=(3.4893, 4.20))
-    ax_a = fig.add_axes([.138, .615, .848, .310])
-    ax_b = fig.add_axes([.138, .125, .848, .310])
+    ax_a = fig.add_axes([.138, .632, .848, .300])
+    ax_b = fig.add_axes([.138, .125, .848, .296])
 
     # Panel (a)
     x = np.arange(len(CONTROLS))
-    w = 0.32
-    gap = 0.03
+    w = 0.38
+    gap = 0.04
     s5_vals = [c[1] for c in CONTROLS]
     mc_vals = [c[2] for c in CONTROLS]
     ax_a.bar(x - (w / 2 + gap / 2), s5_vals, width=w, color=NAVY, zorder=3)
     ax_a.bar(x + (w / 2 + gap / 2), mc_vals, width=w, color=RED, zorder=3)
     for i, (sv, mv) in enumerate(zip(s5_vals, mc_vals)):
-        ax_a.text(i - (w / 2 + gap / 2), sv + 0.015, f'+{sv:.2f}', ha='center', va='bottom',
-                  color=NAVY, fontsize=6.9, fontweight='bold')
-        ax_a.text(i + (w / 2 + gap / 2), mv + 0.015, f'+{mv:.2f}', ha='center', va='bottom',
-                  color=RED, fontsize=6.9)
+        ax_a.text(i - (w / 2 + gap / 2), sv + 0.015, f'{sv:.2f}', ha='center', va='bottom',
+                  color=NAVY, fontsize=6.9, fontweight='bold', zorder=5)
+        ax_a.text(i + (w / 2 + gap / 2), mv + 0.015, f'{mv:.2f}', ha='center', va='bottom',
+                  color=RED, fontsize=6.9, zorder=5)
 
     ax_a.set_xlim(-0.55, len(CONTROLS) - 0.45)
     ax_a.set_ylim(0.0, 0.58)
@@ -86,13 +86,13 @@ def plot(out_path=OUT):
         loc='lower center', bbox_to_anchor=(.5, 1.00), ncol=2, frameon=False,
         handlelength=1.1, handletextpad=.4, columnspacing=1.1,
     )
-    fig.text(.56, .528, '(a) GATE lead over six conditioning controls',
+    fig.text(.56, .546, '(a) GATE lead over six conditioning controls',
              ha='center', va='top', fontsize=8.3, fontweight='bold')
 
     # Panel (b)
     x2 = np.arange(len(ONEPASS))
-    bw = 0.145
-    offs = [-0.26, -0.09, 0.08, 0.26]
+    bw = 0.205
+    offs = [-0.345, -0.115, 0.115, 0.345]
     for i, (lbl, vg, vj, vi, ns, vo) in enumerate(ONEPASS):
         ax_b.bar(i + offs[0], vg, width=bw, color=NAVY, zorder=3)
         ax_b.bar(i + offs[1], vj, width=bw, color=TEAL, zorder=3)
@@ -103,17 +103,17 @@ def plot(out_path=OUT):
         ax_b.plot([i + offs[3], i + offs[3]], [0, vo], color=PURPLE, lw=1.6, solid_capstyle='butt', zorder=3)
         ax_b.plot(i + offs[3], vo, 'D', ms=5.6, mfc=PURPLE, mec='white', mew=.5, zorder=4)
 
-        ax_b.text(i + offs[0], vg + 0.025, f'+{vg:.2f}', ha='center', va='bottom',
+        ax_b.text(i + offs[0], vg + 0.025, f'{vg:.2f}', ha='center', va='bottom',
                   color=NAVY, fontsize=6.9, fontweight='bold')
-        ax_b.text(i + offs[1], vj + 0.025, f'+{vj:.2f}', ha='center', va='bottom',
+        ax_b.text(i + offs[1], vj + 0.025, f'{vj:.2f}', ha='center', va='bottom',
                   color=TEAL, fontsize=6.9)
-        ax_b.text(i + offs[2] - (0.02 if ns else 0.0), vi + 0.025,
-                  f'+{vi:.2f}' + ('\u00b0' if ns else ''),
+        ax_b.text(i + offs[2] + (0.015 if ns else 0.0), vi + 0.025,
+                  f'{vi:.2f}' + ('\u00b0' if ns else ''),
                   ha='center', va='bottom', color=RED, fontsize=6.9)
         ax_b.text(i + offs[3], vo + 0.055, f'{vo:.2f}', ha='center', va='bottom',
                   color=PURPLE, fontsize=6.9, fontweight='bold')
 
-    ax_b.set_xlim(-0.48, len(ONEPASS) - 0.52)
+    ax_b.set_xlim(-0.52, len(ONEPASS) - 0.48)
     ax_b.set_ylim(0.0, 1.15)
     ax_b.set_xticks(x2, [g[0] for g in ONEPASS], fontsize=7.0)
     ax_b.set_yticks([0.0, 0.3, 0.6, 0.9], ['0.0', '0.3', '0.6', '0.9'])
