@@ -19,45 +19,45 @@
       "single_validation_sum": 0.19,
       "skipped_by_single_sum_rule": true,
       "posthoc_retrained_validation_cost_excluded": 0.41,
-      "validation_paired_dialogue_flip_rate": 0.432
+      "validation_paired_dialogue_flip_rate": 0.412
     },
     "decision_runs": 90,
-    "final_runs": 110,
-    "final_gpu_hours": 25.31,
+    "final_runs": 105,
+    "final_gpu_hours": 24.98,
     "matching_final_designs": 6
   },
   "table10_designs": {
     "MELD-F_K4": {
       "full_runs": 20,
-      "protocol_runs": 15,
+      "protocol_runs": 20,
       "full_hours": 1.7,
-      "protocol_hours": 1.28,
+      "protocol_hours": 1.7,
       "full_drop": "experts",
       "protocol_drop": "experts",
       "full_cost": 0.09,
       "protocol_cost": 0.09,
-      "protocol_decision_runs": 10
+      "protocol_decision_runs": 15
     },
     "S5_K4": {
-      "full_runs": 20,
-      "protocol_runs": 20,
-      "full_hours": 1.1,
-      "protocol_hours": 1.1,
+      "full_runs": 25,
+      "protocol_runs": 15,
+      "full_hours": 1.38,
+      "protocol_hours": 0.83,
       "full_drop": "experts",
       "protocol_drop": "experts",
-      "full_cost": 0.07,
-      "protocol_cost": 0.07,
-      "protocol_decision_runs": 15
+      "full_cost": 0.06,
+      "protocol_cost": 0.06,
+      "protocol_decision_runs": 10
     },
     "M3ED_K4": {
       "full_runs": 20,
-      "protocol_runs": 15,
+      "protocol_runs": 10,
       "full_hours": 1.9,
-      "protocol_hours": 1.43,
-      "full_drop": "experts",
-      "protocol_drop": "experts",
-      "full_cost": 0.08,
-      "protocol_cost": 0.08,
+      "protocol_hours": 0.95,
+      "full_drop": "none",
+      "protocol_drop": "none",
+      "full_cost": 0.0,
+      "protocol_cost": 0.0,
       "protocol_decision_runs": 10
     },
     "MELD-F_K6": {
@@ -65,10 +65,10 @@
       "protocol_runs": 20,
       "full_hours": 2.98,
       "protocol_hours": 1.7,
-      "full_drop": "experts",
-      "protocol_drop": "experts",
-      "full_cost": 0.06,
-      "protocol_cost": 0.06,
+      "full_drop": "experts+first_stage_av",
+      "protocol_drop": "experts+first_stage_av",
+      "full_cost": 0.14,
+      "protocol_cost": 0.14,
       "protocol_decision_runs": 15
     },
     "MELD-F_unfrozen_K4": {
@@ -98,24 +98,24 @@
     "MELD-F_K4": {
       "router+experts": {"Rel": 0.66, "Nec": 0.53},
       "router+first_stage": {"Rel": 0.8, "Nec": 0.62},
-      "router+view_fusion": {"Rel": 0.78, "Nec": 0.62},
+      "router+view_fusion": {"Rel": 0.74, "Nec": 0.58},
       "experts+first_stage": {"Rel": 0.59, "Nec": 0.43},
-      "experts+view_fusion": {"Rel": 0.6, "Nec": 0.45},
-      "first_stage+view_fusion": {"Rel": 0.73, "Nec": 0.55}
+      "experts+view_fusion": {"Rel": 0.56, "Nec": 0.41},
+      "first_stage+view_fusion": {"Rel": 0.69, "Nec": 0.51}
     },
     "S5_K4": {
-      "router+experts": {"Rel": 0.89, "Nec": 0.64},
-      "router+first_stage": {"Rel": 1.06, "Nec": 0.75},
-      "router+view_fusion": {"Rel": 0.9, "Nec": 0.63},
-      "experts+first_stage": {"Rel": 0.84, "Nec": 0.55},
-      "experts+view_fusion": {"Rel": 0.64, "Nec": 0.38},
-      "first_stage+view_fusion": {"Rel": 0.9, "Nec": 0.6}
+      "router+experts": {"Rel": 0.89, "Nec": 0.63},
+      "router+first_stage": {"Rel": 1.07, "Nec": 0.75},
+      "router+view_fusion": {"Rel": 0.86, "Nec": 0.58},
+      "experts+first_stage": {"Rel": 0.84, "Nec": 0.54},
+      "experts+view_fusion": {"Rel": 0.61, "Nec": 0.34},
+      "first_stage+view_fusion": {"Rel": 0.86, "Nec": 0.55}
     },
     "M3ED_K4": {
-      "experts+view_fusion": {"Rel": 0.79, "Nec": 0.48}
+      "experts+view_fusion": {"Rel": 0.89, "Nec": 0.59}
     },
     "MELD-F_K6": {
-      "experts+first_stage_av": {"Rel": 0.37, "Nec": 0.22}
+      "experts+first_stage_av": {"Rel": 0.28, "Nec": 0.14}
     }
   },
   "table12_dialogue_acts": {
@@ -149,19 +149,19 @@
   },
   "table9c_validation_locked_reported": {
     "columns": ["decision_runs", "final_runs", "gpu_hours", "agree_test_full_retrain_of_26"],
-    "retrain_all": [130, 135, 27.48, 25],
+    "retrain_all": [130, 140, 27.75, 25],
     "retrain_all_test_oracle": 26,
     "full_protocol_agree_val_locked_retrain_all": 26,
-    "ablation": [0, 0, 0.0, 15],
-    "drop_lowest_ranked": [0, 30, 6.55, 21],
-    "fixed": [35, 55, 10.4, 22],
-    "fixed_with_probe": [100, 110, 25.65, 23],
-    "corpus_prior_without_check": [25, 55, 10.25, 24],
-    "control_without_check": [50, 80, 18.75, 23],
-    "probe_as_offset_no_prior": [60, 85, 16.95, 22],
-    "probe_as_offset_with_prior": [85, 100, 24.7, 23],
-    "prior_as_offset_with_probe_check": [80, 100, 24.55, 25],
-    "full_protocol": [90, 110, 25.31, 25],
+    "ablation": [0, 0, 0.0, 16],
+    "drop_lowest_ranked": [0, 30, 6.55, 20],
+    "fixed": [35, 50, 9.93, 22],
+    "fixed_with_probe": [100, 105, 25.18, 23],
+    "corpus_prior_without_check": [25, 50, 9.78, 24],
+    "control_without_check": [50, 75, 18.28, 23],
+    "probe_as_offset_no_prior": [60, 80, 16.48, 22],
+    "probe_as_offset_with_prior": [85, 95, 24.23, 23],
+    "prior_as_offset_with_probe_check": [80, 95, 24.08, 25],
+    "full_protocol": [90, 105, 24.98, 25],
     "agree_val_full_retrain_of_26": {
       "retrain_all": 26,
       "ablation": 14,
@@ -173,10 +173,10 @@
       "full_protocol": 26
     },
     "calibration_only_pathways": 12,
-    "calibration_only_correct": {"ablation": 7, "fixed_with_probe": 12, "full_protocol": 12},
-    "frozen_18_correct": {"ablation": 12, "fixed_with_probe": 16, "probe_as_offset_with_prior": 16, "full_protocol": 18}
+    "calibration_only_correct": {"ablation": 7, "drop_lowest_ranked": 9, "fixed_with_probe": 12, "full_protocol": 12},
+    "frozen_18_correct": {"ablation": 13, "drop_lowest_ranked": 15, "fixed_with_probe": 16, "probe_as_offset_with_prior": 16, "full_protocol": 18}
   },
-  "table11_cold_start_reported": {"decision_runs": 100, "final_runs": 120, "gpu_hours": 30.26},
+  "table11_cold_start_reported": {"decision_runs": 100, "final_runs": 115, "gpu_hours": 29.93},
   "validation_locked_26_pathways": {
     "MELD-F_K4": {
       "reference_offset": 0.17,

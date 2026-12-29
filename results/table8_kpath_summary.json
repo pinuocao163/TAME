@@ -5,13 +5,13 @@
       "router": 66.69,
       "experts": 66.9,
       "first_stage": 66.72,
-      "view_fusion": 66.75
+      "view_fusion": 66.82
     },
     "T_singles": {
       "router": 66.85,
       "experts": 67.02,
       "first_stage": 66.9,
-      "view_fusion": 66.91
+      "view_fusion": 66.95
     },
     "F_all": 66.12,
     "T_all": 66.26,
@@ -24,18 +24,18 @@
   "S5_K4": {
     "J": 74.09,
     "F_singles": {
-      "router": 73.48,
-      "experts": 73.74,
-      "first_stage": 73.5,
-      "view_fusion": 73.68
+      "router": 73.46,
+      "experts": 73.77,
+      "first_stage": 73.57,
+      "view_fusion": 73.73
     },
     "T_singles": {
       "router": 73.75,
-      "experts": 74.02,
+      "experts": 74.03,
       "first_stage": 73.81,
-      "view_fusion": 73.96
+      "view_fusion": 74.01
     },
-    "F_all": 72.71,
+    "F_all": 72.7,
     "T_all": 72.97,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
@@ -47,18 +47,18 @@
     "J": 58.0,
     "F_singles": {
       "router": 57.39,
-      "experts": 57.65,
-      "first_stage": 57.42,
-      "view_fusion": 57.5
+      "experts": 57.5,
+      "first_stage": 57.44,
+      "view_fusion": 57.49
     },
     "T_singles": {
-      "router": 57.69,
-      "experts": 57.92,
-      "first_stage": 57.75,
-      "view_fusion": 57.79
+      "router": 57.68,
+      "experts": 57.81,
+      "first_stage": 57.74,
+      "view_fusion": 57.77
     },
-    "F_all": 56.65,
-    "T_all": 56.93,
+    "F_all": 56.59,
+    "T_all": 56.87,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
@@ -71,15 +71,15 @@
       "router": 66.7,
       "experts": 66.9,
       "first_stage_text": 66.74,
-      "first_stage_av": 66.88,
+      "first_stage_av": 66.89,
       "view_fusion": 66.82,
       "branch_gates": 66.73
     },
     "T_singles": {
       "router": 66.86,
-      "experts": 67.05,
+      "experts": 67.07,
       "first_stage_text": 66.91,
-      "first_stage_av": 67.03,
+      "first_stage_av": 67.05,
       "view_fusion": 66.95,
       "branch_gates": 66.88
     },
