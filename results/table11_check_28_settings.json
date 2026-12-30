@@ -22,9 +22,9 @@
   {
     "name": "MELD-P cache (bias, K=2)",
     "group": "Bias, K=2",
-    "Rel_singles": {"router": 0.38, "experts": 0.21},
-    "Rec_singles": {"router": 0.18, "experts": 0.17},
-    "Rec_all": 0.14,
+    "Rel_singles": {"router": 0.37, "experts": 0.19},
+    "Rec_singles": {"router": 0.17, "experts": 0.15},
+    "Rec_all": 0.13,
     "keeps_param_count": true,
     "shared_upstream_source": true,
     "reference_offset": 0.17
@@ -32,9 +32,9 @@
   {
     "name": "S5 cache (bias, K=2)",
     "group": "Bias, K=2",
-    "Rel_singles": {"router": 0.6, "experts": 0.36},
-    "Rec_singles": {"router": 0.27, "experts": 0.3},
-    "Rec_all": 0.26,
+    "Rel_singles": {"router": 0.59, "experts": 0.35},
+    "Rec_singles": {"router": 0.26, "experts": 0.29},
+    "Rec_all": 0.28,
     "keeps_param_count": true,
     "shared_upstream_source": true,
     "reference_offset": 0.24
@@ -42,7 +42,7 @@
   {
     "name": "M3ED (bias, K=2)",
     "group": "Bias, K=2",
-    "Rel_singles": {"router": 0.58, "experts": 0.33},
+    "Rel_singles": {"router": 0.57, "experts": 0.33},
     "Rec_singles": {"router": 0.26, "experts": 0.24},
     "Rec_all": 0.28,
     "keeps_param_count": true,
@@ -52,9 +52,9 @@
   {
     "name": "MELD-F sparse (bias, K=2)",
     "group": "Bias, K=2",
-    "Rel_singles": {"router": 0.35, "experts": 0.18},
-    "Rec_singles": {"router": 0.15, "experts": 0.12},
-    "Rec_all": 0.15,
+    "Rel_singles": {"router": 0.39, "experts": 0.18},
+    "Rec_singles": {"router": 0.19, "experts": 0.12},
+    "Rec_all": 0.17,
     "keeps_param_count": true,
     "shared_upstream_source": true,
     "reference_offset": 0.17
@@ -62,9 +62,9 @@
   {
     "name": "S5 sparse (bias, K=2)",
     "group": "Bias, K=2",
-    "Rel_singles": {"router": 0.57, "experts": 0.3},
-    "Rec_singles": {"router": 0.27, "experts": 0.21},
-    "Rec_all": 0.26,
+    "Rel_singles": {"router": 0.57, "experts": 0.28},
+    "Rec_singles": {"router": 0.28, "experts": 0.19},
+    "Rec_all": 0.22,
     "keeps_param_count": true,
     "shared_upstream_source": true,
     "reference_offset": 0.24
@@ -72,9 +72,9 @@
   {
     "name": "MELD-F (bias, K=4)",
     "group": "Bias, K=4",
-    "Rel_singles": {"router": 0.42, "experts": 0.21, "first_stage": 0.39, "view_fusion": 0.29},
-    "Rec_singles": {"router": 0.16, "experts": 0.12, "first_stage": 0.18, "view_fusion": 0.13},
-    "Rec_all": 0.14,
+    "Rel_singles": {"router": 0.42, "experts": 0.21, "first_stage": 0.38, "view_fusion": 0.26},
+    "Rec_singles": {"router": 0.16, "experts": 0.12, "first_stage": 0.17, "view_fusion": 0.1},
+    "Rec_all": 0.13,
     "keeps_param_count": true,
     "shared_upstream_source": true,
     "reference_offset": 0.17
@@ -82,9 +82,9 @@
   {
     "name": "S5 (bias, K=4)",
     "group": "Bias, K=4",
-    "Rel_singles": {"router": 0.63, "experts": 0.32, "first_stage": 0.52, "view_fusion": 0.36},
-    "Rec_singles": {"router": 0.29, "experts": 0.26, "first_stage": 0.24, "view_fusion": 0.28},
-    "Rec_all": 0.27,
+    "Rel_singles": {"router": 0.64, "experts": 0.33, "first_stage": 0.53, "view_fusion": 0.45},
+    "Rec_singles": {"router": 0.3, "experts": 0.27, "first_stage": 0.25, "view_fusion": 0.32},
+    "Rec_all": 0.28,
     "keeps_param_count": true,
     "shared_upstream_source": true,
     "reference_offset": 0.24
@@ -92,8 +92,8 @@
   {
     "name": "M3ED (bias, K=4)",
     "group": "Bias, K=4",
-    "Rel_singles": {"router": 0.61, "experts": 0.5, "first_stage": 0.56, "view_fusion": 0.51},
-    "Rec_singles": {"router": 0.29, "experts": 0.31, "first_stage": 0.3, "view_fusion": 0.28},
+    "Rel_singles": {"router": 0.66, "experts": 0.5, "first_stage": 0.56, "view_fusion": 0.51},
+    "Rec_singles": {"router": 0.34, "experts": 0.31, "first_stage": 0.3, "view_fusion": 0.28},
     "Rec_all": 0.28,
     "keeps_param_count": true,
     "shared_upstream_source": true,
@@ -105,18 +105,18 @@
     "Rel_singles": {
       "router": 0.41,
       "experts": 0.21,
-      "first_stage_text": 0.37,
+      "first_stage_text": 0.39,
       "first_stage_av": 0.22,
-      "view_fusion": 0.29,
-      "branch_gates": 0.38
+      "view_fusion": 0.35,
+      "branch_gates": 0.23
     },
     "Rec_singles": {
       "router": 0.16,
       "experts": 0.17,
-      "first_stage_text": 0.17,
-      "first_stage_av": 0.16,
+      "first_stage_text": 0.16,
+      "first_stage_av": 0.14,
       "view_fusion": 0.13,
-      "branch_gates": 0.15
+      "branch_gates": 0.12
     },
     "Rec_all": 0.14,
     "keeps_param_count": true,
@@ -134,23 +134,23 @@
   },
   {
     "name": "DailyDialog (bias, K=2)",
-    "group": "Bias, DailyDialog, EmoryNLP",
+    "group": "Bias, DailyDialog",
     "probe_key": "router",
     "Rec_singles": {"router": 0.14, "experts": 0.09},
     "Rec_all": 0.1,
     "keeps_param_count": true,
     "shared_upstream_source": true,
-    "Rel_singles": {"router": 0.38, "experts": 0.17}
+    "Rel_singles": {"router": 0.37, "experts": 0.17}
   },
   {
     "name": "EmoryNLP (bias, K=2)",
-    "group": "Bias, DailyDialog, EmoryNLP",
+    "group": "Bias, EmoryNLP",
     "probe_key": "router",
-    "Rec_singles": {"router": 0.33, "experts": 0.25},
+    "Rec_singles": {"router": 0.37, "experts": 0.25},
     "Rec_all": 0.28,
     "keeps_param_count": true,
     "shared_upstream_source": true,
-    "Rel_singles": {"router": 0.59, "experts": 0.33}
+    "Rel_singles": {"router": 0.63, "experts": 0.33}
   },
   {
     "name": "MELD-F (bias, frozen attention)",
@@ -166,8 +166,8 @@
     "name": "S5 (bias, frozen attention)",
     "group": "Bias, frozen attention",
     "probe_key": "router",
-    "Rec_singles": {"router": 0.18, "experts": 0.15},
-    "Rec_all": 0.21,
+    "Rec_singles": {"router": 0.18, "experts": 0.19},
+    "Rec_all": 0.25,
     "keeps_param_count": true,
     "shared_upstream_source": true,
     "reference_offset": 0.24
@@ -186,7 +186,7 @@
     "name": "S5 (whole, additive)",
     "group": "Whole, additive",
     "probe_key": "router",
-    "Rec_singles": {"router": 0.54, "experts": 0.57},
+    "Rec_singles": {"router": 0.58, "experts": 0.56},
     "Rec_all": 0.53,
     "keeps_param_count": true,
     "shared_upstream_source": true
@@ -232,8 +232,8 @@
   {
     "name": "MELD-F (whole, add., context-free)",
     "group": "Whole, additive, context-free",
-    "Rel_singles": {"router": 0.63, "experts": 0.79},
-    "Rec_singles": {"router": 0.37, "experts": 0.45},
+    "Rel_singles": {"router": 0.62, "experts": 0.73},
+    "Rec_singles": {"router": 0.37, "experts": 0.46},
     "Rec_all": 0.32,
     "keeps_param_count": true,
     "shared_upstream_source": true
@@ -241,11 +241,21 @@
   {
     "name": "S5 (whole, add., context-free)",
     "group": "Whole, additive, context-free",
-    "Rel_singles": {"router": 0.76, "experts": 1.08},
+    "Rel_singles": {"router": 0.74, "experts": 1.03},
     "Rec_singles": {"router": 0.45, "experts": 0.58},
     "Rec_all": 0.42,
     "keeps_param_count": true,
     "shared_upstream_source": true
+  },
+  {
+    "name": "S5 (bias, 1-utt., K=4)",
+    "group": "Bias, 1-utt., K=4",
+    "Rel_singles": {"router": 0.46, "experts": 0.67, "first_stage": 0.51, "view_fusion": 0.31},
+    "Rec_singles": {"router": 0.35, "experts": 0.4, "first_stage": 0.37, "view_fusion": 0.24},
+    "Rec_all": 0.24,
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "reference_offset": 0.24
   },
   {
     "name": "MELD-F (bias, unfrozen RoBERTa, K=2)",
@@ -260,7 +270,7 @@
   {
     "name": "S5 (bias, unfrozen RoBERTa, K=2)",
     "group": "Bias, unfrozen RoBERTa",
-    "Rel_singles": {"router": 0.59, "experts": 0.31},
+    "Rel_singles": {"router": 0.59, "experts": 0.3},
     "Rec_singles": {"router": 0.38, "experts": 0.24},
     "Rec_all": 0.24,
     "keeps_param_count": true,

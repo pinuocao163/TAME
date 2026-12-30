@@ -14,6 +14,7 @@ Supports:
 import argparse
 import json
 import os
+import pickle
 import random
 from pathlib import Path
 
@@ -302,6 +303,87 @@ def _extract_clip(args, spec):
     return {'out': args.out, 'n_dialogues': len(extracted), 'total_utts': total, 'zero_filled': corrupt}
 
 
+def _conll_sentences(path):
+    words, tags = [], []
+    with open(path, encoding='utf-8') as stream:
+        for line in stream:
+            cols = line.split()
+            if not cols or cols[0] == '-DOCSTART-':
+                if words:
+                    yield words, tags
+                    words, tags = [], []
+            elif len(cols) == 4:
+                words.append(cols[0])
+                tags.append(cols[-1])
+            else:
+                raise ValueError(f'Expected four CoNLL columns in {path}')
+    if words:
+        yield words, tags
+
+
+def _extract_conll(args, spec):
+    from transformers import AutoModel, AutoTokenizer
+
+    model_name = args.model_name or spec['model_name']
+    tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True, add_prefix_space=True)
+    device = torch.device('cuda' if torch.cuda.is_available() and not args.no_cuda else 'cpu')
+    model = AutoModel.from_pretrained(model_name).to(device).eval()
+    tags = ['O', *(f'{prefix}-{kind}' for kind in ('PER', 'ORG', 'LOC', 'MISC') for prefix in ('B', 'I'))]
+    tag_ids = {tag: i for i, tag in enumerate(tags)}
+    payload = {'text': {}, 'labels': {}, 'label_names': tags}
+
+    def encode_windows(windows, keys, sentence_rows):
+        enc = tokenizer(windows, is_split_into_words=True, padding=True, return_tensors='pt')
+        if enc['input_ids'].shape[1] > tokenizer.model_max_length:
+            if len(windows) > 1:
+                for window, key in zip(windows, keys):
+                    encode_windows([window], [key], sentence_rows)
+                return
+            window = windows[0]
+            if len(window) == 1:
+                raise ValueError(f'A word in {keys[0]} exceeds the encoder token limit')
+            mid = len(window) // 2
+            for segment in (window[:mid], window[mid:]):
+                encode_windows([segment], keys, sentence_rows)
+            return
+        with torch.inference_mode():
+            hidden = model(**{key: value.to(device) for key, value in enc.items()}).last_hidden_state
+            for row, (key, words) in enumerate(zip(keys, windows)):
+                first = {}
+                for pos, word in enumerate(enc.word_ids(batch_index=row)):
+                    if word is not None:
+                        first.setdefault(word, pos)
+                if len(first) != len(words):
+                    raise ValueError(f'Tokenization lost a CoNLL word in {key}')
+                sentence_rows.setdefault(key, []).append(hidden[row, list(first.values())].float().cpu().numpy())
+
+    for split in ('train', 'valid', 'test'):
+        ids, windows, window_keys = [], [], []
+        sentence_rows = {}
+        for index, (words, labels) in enumerate(_conll_sentences(getattr(args, split))):
+            key = f'{split}:{index}'
+            ids.append(key)
+            payload['labels'][key] = [tag_ids[label] for label in labels]
+            for start in range(0, len(words), 128):
+                windows.append(words[start:start + 128])
+                window_keys.append(key)
+                if len(windows) == args.batch_size:
+                    encode_windows(windows, window_keys, sentence_rows)
+                    windows, window_keys = [], []
+        if windows:
+            encode_windows(windows, window_keys, sentence_rows)
+        if not ids:
+            raise ValueError(f'No sentences found in the {split} split')
+        payload['text'].update({key: np.concatenate(rows) for key, rows in sentence_rows.items()})
+        payload[f'{split}_ids'] = ids
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open('wb') as stream:
+        pickle.dump(payload, stream, protocol=pickle.HIGHEST_PROTOCOL)
+    return {'out': args.out, 'split_sizes': {s: len(payload[f'{s}_ids']) for s in ('train', 'valid', 'test')}}
+
+
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument('--encoders-config', default=DEFAULT_ENCODERS_CFG)
@@ -328,6 +410,14 @@ def parse_args():
         p.add_argument('--model-name', default=None)
         p.add_argument('--no-cuda', action='store_true')
 
+    conll = sub.add_parser('conll2003')
+    for split in ('train', 'valid', 'test'):
+        conll.add_argument(f'--{split}', required=True, help=f'Local CoNLL four-column {split} file')
+    conll.add_argument('--out', required=True)
+    conll.add_argument('--model-name', default=None)
+    conll.add_argument('--batch-size', type=int, default=16)
+    conll.add_argument('--no-cuda', action='store_true')
+
     return parser.parse_args()
 
 
@@ -340,6 +430,10 @@ def main():
         res = _finetune_and_extract_text(args, cfg['chinese_roberta_wwm_ext'])
     elif args.cmd == 'emoberta':
         res = _finetune_and_extract_text(args, cfg['emoberta'])
+    elif args.cmd == 'conll2003':
+        if args.batch_size <= 0:
+            raise ValueError('--batch-size must be positive')
+        res = _extract_conll(args, cfg['roberta_large'])
     elif args.cmd == 'wavlm':
         res = _extract_wavlm(args, cfg['wavlm_large'])
     else:

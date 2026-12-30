@@ -9,7 +9,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
 OUT = Path(__file__).resolve().with_suffix('.pdf')
-NAVY, RED, GOLD, GREEN, INK, GRID = '#27456F', '#BB4A38', '#B47418', '#217A6F', '#1C2530', '#E5E9F0'
+NAVY, RED, GOLD, GREEN, INK, GRID = '#24436B', '#C04A3A', '#B8761A', '#1F7A6E', '#1C2530', '#E6EBF2'
 W = 3.03
 
 mpl.rcParams.update({
@@ -26,15 +26,15 @@ mpl.rcParams.update({
 BIAS = {
     'MELD':   ((.45, .22, .70), (.27, .08, .55), (.18, .14, .15)),
     'IEMO':   ((.65, .34, 1.00), (.37, .11, .75), (.28, .23, .25)),
-    'MELD-c': ((.38, .21, .60), (.20, .04, .46), (.18, .17, .14)),
-    'IEMO-c': ((.60, .36, .94), (.33, .06, .68), (.27, .30, .26)),
-    'M3ED':   ((.58, .33, .95), (.32, .09, .67), (.26, .24, .28)),
-    'MELD-s': ((.35, .18, .60), (.20, .06, .45), (.15, .12, .15)),
-    'IEMO-s': ((.57, .30, .86), (.30, .09, .60), (.27, .21, .26)),
+    'MELD-c': ((.37, .19, .59), (.21, .04, .46), (.17, .15, .13)),
+    'IEMO-c': ((.59, .35, .95), (.33, .06, .68), (.26, .29, .28)),
+    'M3ED':   ((.57, .33, .95), (.32, .09, .67), (.26, .24, .28)),
+    'MELD-s': ((.39, .18, .61), (.20, .06, .45), (.19, .12, .17)),
+    'IEMO-s': ((.57, .28, .82), (.30, .09, .60), (.28, .19, .22)),
 }
 WHOLE = {
     'MELD': ((.74, .47, 1.02), (.33, -.12, .54), (.41, .59, .48)),
-    'IEMO': ((.91, .58, 1.37), (.38, -.17, .76), (.53, .75, .61)),
+    'IEMO': ((.91, .58, 1.36), (.38, -.17, .76), (.53, .75, .61)),
 }
 
 
@@ -45,9 +45,9 @@ def clean(ax):
 
 
 def plot(out_path=OUT):
-    fig = plt.figure(figsize=(W, 1.80))
-    A = fig.add_axes([.128, .325, .365, .460])
-    B = fig.add_axes([.620, .325, .370, .460])
+    fig = plt.figure(figsize=(W, 1.88))
+    A = fig.add_axes([.132, .335, .362, .455])
+    B = fig.add_axes([.624, .335, .366, .455])
 
     al = lambda: dict(ls='none', mfc='white', mec=RED, mew=1, ms=4.3)
     ar = lambda ax, x, a, b: ax.annotate(
@@ -87,9 +87,9 @@ def plot(out_path=OUT):
     B.set_yticks([-.2, 0, .2, .4, .6], ['\u22120.2', '0', '0.2', '0.4', '0.6'])
 
     for ax, t, l in ((A, 'Removal costs', 'a'), (B, 'Redundancy', 'b')):
-        ax.set_xlabel('Retrained (points)', labelpad=1.5)
+        ax.set_xlabel('Retrained (points)', labelpad=1.8)
         clean(ax)
-        ax.text(.5, -.42, f'({l}) {t}', transform=ax.transAxes,
+        ax.text(.5, -.46, f'({l}) {t}', transform=ax.transAxes,
                 ha='center', va='top', fontsize=8.0, fontweight='bold')
     A.set_ylabel('Estimate (points)', labelpad=1)
 

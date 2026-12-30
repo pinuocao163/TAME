@@ -317,6 +317,12 @@ def suite_source(args, seeds):
 
 def protocol_name(args):
     name = f'{args.suite}_{args.dataset}_{args.protocol}_protocol'
+    if args.text_encoder_top_layers is not None:
+        name += f'_top{args.text_encoder_top_layers}'
+    if getattr(args, 'context_free_experts', False):
+        name += '_1utt'
+    if getattr(args, 'extra_probes', 0):
+        name += f'_probes{args.extra_probes}'
     if args.protocol_strategy != 'full':
         name += f'_{args.protocol_strategy}'
     if args.tolerance is not None:
@@ -331,8 +337,10 @@ def multi_path_commands(args, seeds, suite):
         'first_stage': 'stage1-summary',
         'view_fusion': 'fusion-summary',
     }
-    if suite == 'dialogue_acts':
-        pathway_flags = {f'layer_{i}': None for i in range(1, 5)}
+    dense_suite = suite in ('dialogue_acts', 'pubmed_rct', 'conll2003')
+    if dense_suite:
+        n_layers = args.dataset_configs[args.dataset].get('n_layers', 4)
+        pathway_flags = {f'layer_{i}': None for i in range(1, n_layers + 1)}
     elif suite == 'rq2':
         pathway_flags = {key: pathway_flags[key] for key in ('router', 'experts')}
     elif suite == 'sixpath':
@@ -347,24 +355,31 @@ def multi_path_commands(args, seeds, suite):
     common = [
         '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
     ]
-    if suite == 'dialogue_acts':
+    if dense_suite:
         common = ['--backbone', 'dialogue_act_transformer']
     elif suite != 'rq2':
         common.extend(['--stage1-bias', '--fusion-bias-mode', 'phi'])
     if suite == 'sixpath':
         common.extend(['--branch-gate-bias-mode', 'phi'])
+    if args.context_free_experts:
+        common.append('--context-free-experts')
     if suite == 'fourpath_unfrozen':
         common.append('--unfreeze-text-encoder')
+        if args.text_encoder_top_layers is not None:
+            common.extend(['--text-encoder-top-layers', str(args.text_encoder_top_layers)])
     if args.protocol == 'valid':
         common.append('--valid-only')
 
     pathways = tuple(pathway_flags)
     settings = {key: {key} for key in pathways}
     settings['all'] = set(pathways)
+    resampling_probe = args.resampling_probe
+    if resampling_probe is not None and resampling_probe not in pathways:
+        raise ValueError(f'Choose a probe from {", ".join(pathways)}')
 
     def mask_flags(removed, fixed=False):
         prefix = '--eval-' if fixed else '--'
-        if suite == 'dialogue_acts':
+        if dense_suite:
             return [prefix + 'layer-biases', *('zero' if key in removed else 'phi' for key in pathways)]
         return [
             item
@@ -373,8 +388,12 @@ def multi_path_commands(args, seeds, suite):
         ]
 
     intact, fixed, retrained, full_matrix = [], {key: [] for key in settings}, {key: [] for key in settings}, []
-    dataset = 'DailyDialogActs' if suite == 'dialogue_acts' else args.dataset
+    dataset = args.dataset
     prefix = protocol_name(args) if args.protocol else f'{suite}_{dataset}'
+    if not args.protocol and args.text_encoder_top_layers is not None:
+        prefix += f'_top{args.text_encoder_top_layers}'
+    if not args.protocol and args.context_free_experts:
+        prefix += '_1utt'
 
     def arm(seed, removed, fixed=False):
         code = ''.join('0' if pathway in removed else '1' for pathway in pathways)
@@ -395,7 +414,8 @@ def multi_path_commands(args, seeds, suite):
             retrained[key].append(arm(seed, removed))
         full_matrix.append(intact[-1])
         full_matrix.extend(fixed[key][-1] for key in settings)
-        full_matrix.extend(retrained[key][-1] for key in settings)
+        retraining_keys = settings if resampling_probe is None else (resampling_probe, 'all')
+        full_matrix.extend(retrained[key][-1] for key in retraining_keys)
         if args.joint_pairs:
             if suite == 'fourpath' and dataset in ('MELD', 'IEMOCAP'):
                 pairs = combinations(pathways, 2)
@@ -404,7 +424,7 @@ def multi_path_commands(args, seeds, suite):
             elif suite == 'sixpath' and dataset == 'MELD':
                 pairs = [('experts', 'first_stage_av')]
             else:
-                raise ValueError('Table 15 pairs require a supported fourpath or sixpath setting')
+                raise ValueError('Table 18 pairs require a supported fourpath or sixpath setting')
             for pair in pairs:
                 full_matrix.extend((arm(seed, set(pair), fixed=True), arm(seed, set(pair))))
     return pathways, intact, fixed, retrained, full_matrix, arm
@@ -412,35 +432,39 @@ def multi_path_commands(args, seeds, suite):
 
 def run_calibrated_suite(args, seeds, defaults):
     from evaluate import cmd_structural_check
-    from src.metrics import check_calibration_protocol, select_removal_set
+    from src.metrics import check_calibration_protocol, search_ranked_design, select_removal_set
 
     pathways, intact, fixed, retrained, _, arm = multi_path_commands(args, seeds, args.suite)
     structural = cmd_structural_check(SimpleNamespace(
         config=args.config, dataset=args.dataset, feature_set=args.feature_set, backbone='auto',
         variant='tamed', placement='joint', expert_cond='dynamic', top_k=0,
-        separate_stage2=False, removal_kind='bias', k_paths=len(pathways),
+        separate_stage2=False, removal_kind='residual' if args.suite in ('pubmed_rct', 'conll2003') else 'bias',
+        k_paths=len(pathways),
     ))
 
     def run_scores(commands, split):
+        score_key = 'entity_f1_raw' if args.dataset == 'CoNLL2003' else 'wf1_raw'
         scores = []
         for command in commands:
             subprocess.run(command, check=True)
             tag = command[command.index('--run-name') + 1]
             with (Path(args.output_dir) / f'{tag}.json').open(encoding='utf-8') as stream:
-                scores.append(json.load(stream)[f'{split}_wf1_raw'])
+                scores.append(json.load(stream)[f'{split}_{score_key}'])
         return sum(scores) / len(scores)
 
     decision_split = args.protocol
     threshold = defaults['decision_threshold'] if args.tolerance is None else args.tolerance
     band = tuple(threshold + endpoint - defaults['decision_threshold'] for endpoint in defaults['borderline_band'])
     rank_only = args.protocol_strategy == 'drop-lowest-ranked'
+    design_only = args.protocol_strategy == 'stepwise-design'
+    full_only = args.protocol_strategy == 'full-retrain'
     prior_only = args.protocol_strategy == 'prior-offset'
     baseline = run_scores(intact, decision_split)
     fixed_scores = {key: run_scores(fixed[key], decision_split) for key in pathways}
     rel = {key: baseline - fixed_scores[key] for key in pathways}
     trained = {}
     rec_all = rec_probe = None
-    if not rank_only:
+    if not (rank_only or design_only or full_only):
         fixed_scores['all'] = run_scores(fixed['all'], decision_split)
         probe = max(rel, key=rel.get)
         trained[probe] = run_scores(retrained[probe], decision_split)
@@ -456,6 +480,11 @@ def run_calibrated_suite(args, seeds, defaults):
         plan = None
         decisions = {key: {'reliance': value, 'necessity_estimate': None, 'source': 'rank_only', 'keep': key != lowest}
                      for key, value in rel.items()}
+    elif design_only:
+        plan, decisions = None, None
+    elif full_only:
+        plan = None
+        trained.update({key: run_scores(retrained[key], decision_split) for key in pathways})
     else:
         plan = check_calibration_protocol(
             rel, rec_all, rec_probe=rec_probe, n_seeds=len(seeds),
@@ -467,6 +496,9 @@ def run_calibrated_suite(args, seeds, defaults):
         for key in plan['retrain_individually']:
             if key not in trained:
                 trained[key] = run_scores(retrained[key], decision_split)
+    calibrated = bool(plan and plan['accepted'])
+
+    def pathway_decisions():
         decisions = {}
         for key in pathways:
             cost = baseline - trained[key] if key in trained else rel[key] - plan['offset_used']
@@ -475,18 +507,16 @@ def run_calibrated_suite(args, seeds, defaults):
                 'source': 'retrained' if key in trained else f"calibrated_{plan['offset_source']}",
                 'keep': cost >= threshold - 1e-12,
             }
+        return decisions
 
-    report = {
-        'decision_split': decision_split, 'seeds': list(seeds), 'structural': structural,
-        'strategy': args.protocol_strategy, 'decision_threshold': threshold, 'protocol': plan,
-        'all_off_reliance': baseline - fixed_scores['all'] if 'all' in fixed_scores else None,
-        'pathway_decisions': decisions,
-    }
-    single_costs = {key: row['necessity_estimate'] for key, row in decisions.items()}
+    if plan or full_only:
+        decisions = pathway_decisions()
     joint_fitted = {}
     if 'all' in trained:
         joint_fitted[frozenset(pathways)] = (trained['all'], retrained['all'])
     initial_joint_fits = len(joint_fitted)
+    initial_trained = len(trained)
+    fixed_joint = {frozenset(pathways): fixed_scores['all']} if 'all' in fixed_scores else {}
 
     def fit_joint(candidate):
         if candidate not in joint_fitted:
@@ -494,43 +524,113 @@ def run_calibrated_suite(args, seeds, defaults):
             joint_fitted[candidate] = (run_scores(commands, decision_split), commands)
         return joint_fitted[candidate]
 
+    def fixed_joint_score(candidate):
+        if candidate not in fixed_joint:
+            fixed_joint[candidate] = run_scores([arm(seed, candidate, fixed=True) for seed in seeds], decision_split)
+        return fixed_joint[candidate]
+
     def joint_cost(candidate):
-        if not plan['accepted']:
+        if not calibrated:
             return baseline - fit_joint(candidate)[0]
-        ablated = fixed_scores['all'] if candidate == frozenset(pathways) else run_scores(
-            [arm(seed, candidate, fixed=True) for seed in seeds], decision_split,
-        )
-        return baseline - ablated - plan['offset_used']
+        return baseline - fixed_joint_score(candidate) - plan['offset_used']
+
+    def search():
+        single_costs = {key: row['necessity_estimate'] for key, row in decisions.items()}
+        return select_removal_set(single_costs, joint_cost, threshold, skip_by_single_sum=not calibrated)
 
     if rank_only:
         dropped, steps = [lowest], [{'candidate': [lowest], 'necessity_estimate': None, 'drop': True}]
+    elif design_only:
+        dropped, steps = search_ranked_design(rel, lambda candidate: baseline - fit_joint(candidate)[0], threshold)
     else:
-        dropped, steps = select_removal_set(single_costs, joint_cost, threshold, skip_by_single_sum=not plan['accepted'])
-    decision_runs = plan['protocol_runs'] if plan else 0
-    joint_search_models = len(joint_fitted) - initial_joint_fits
+        dropped, steps = search()
+    search_models = len(joint_fitted) - initial_joint_fits
     final_score, final_commands = baseline, intact
-    extra_models = 0
-    if len(dropped) == 1:
-        key = dropped[0]
-        final_commands = retrained[key]
-        if key in trained:
-            final_score = trained[key]
-        else:
-            final_score = run_scores(final_commands, decision_split)
-            extra_models = 1
-    elif dropped:
-        final_score, final_commands = fit_joint(frozenset(dropped))
-    extra_runs = (extra_models + len(joint_fitted) - initial_joint_fits) * len(seeds)
+    fallback_models = 0
+    final_checks = []
+    extra_checks = []
+    selection_rounds = [steps]
+    while True:
+        rejects_calibration = False
+        if dropped:
+            candidate = frozenset(dropped)
+            if len(dropped) == 1 and not design_only:
+                key = dropped[0]
+                final_commands = retrained[key]
+                if key not in trained:
+                    trained[key] = run_scores(final_commands, decision_split)
+                final_score = trained[key]
+            else:
+                final_score, final_commands = fit_joint(candidate)
+            final_cost = baseline - final_score
+            recovery = gap = None
+            if calibrated and not prior_only:
+                fixed_score = fixed_scores[dropped[0]] if len(dropped) == 1 else fixed_joint_score(candidate)
+                recovery = final_score - fixed_score
+                gap = abs(recovery - rec_all)
+                rejects_calibration = gap > defaults['probe_threshold'] + 1e-12
+            accepted_final = not rejects_calibration and (rank_only or final_cost < threshold - 1e-12)
+            final_checks.append({
+                'candidate': dropped.copy(), 'retrained_cost': final_cost, 'recovery': recovery,
+                'probe_gap': gap, 'rejects_calibration': rejects_calibration, 'accepted': accepted_final,
+            })
+            if not rejects_calibration and not accepted_final:
+                dropped = dropped[:-1]
+                final_score, final_commands = baseline, intact
+                continue
+        if calibrated and not rejects_calibration and getattr(args, 'extra_probes', 0):
+            candidates = [key for key in pathways if key not in dropped and key not in trained]
+            candidates.sort(key=lambda key: abs(decisions[key]['necessity_estimate'] - threshold))
+            for key in candidates[:args.extra_probes]:
+                trained[key] = run_scores(retrained[key], decision_split)
+                recovery = trained[key] - fixed_scores[key]
+                gap = abs(recovery - rec_all)
+                rejects_calibration = gap > defaults['probe_threshold'] + 1e-12
+                extra_checks.append({'pathway': key, 'recovery': recovery, 'probe_gap': gap,
+                                     'rejects_calibration': rejects_calibration})
+                if rejects_calibration:
+                    break
+            decisions = pathway_decisions()
+        if rejects_calibration:
+            calibrated = False
+            for key in pathways:
+                if key not in trained:
+                    trained[key] = run_scores(retrained[key], decision_split)
+                    fallback_models += 1
+            decisions = pathway_decisions()
+            before = len(joint_fitted)
+            dropped, steps = search()
+            selection_rounds.append(steps)
+            search_models += len(joint_fitted) - before
+            final_score, final_commands = baseline, intact
+            continue
+        break
+
+    decision_models = initial_trained + fallback_models + len(extra_checks)
+    decision_runs = decision_models * len(seeds)
+    extra_runs = (len(trained) - decision_models + len(joint_fitted) - initial_joint_fits) * len(seeds)
+    report = {
+        'decision_split': decision_split, 'seeds': list(seeds), 'structural': structural,
+        'strategy': args.protocol_strategy, 'decision_threshold': threshold, 'protocol': plan,
+        'calibration_accepted': calibrated if plan else None,
+        'extra_probe_checks': extra_checks,
+        'all_off_reliance': baseline - fixed_scores['all'] if 'all' in fixed_scores else None,
+        'pathway_decisions': decisions,
+    }
     report['training_models'] = {
-        'probe': int(not rank_only),
+        'full_retraining': len(pathways) if full_only else 0,
+        'probe': int(plan is not None),
         'control': int('all' in trained),
         'borderline': len(plan['borderline_pathways']) if plan and plan['accepted'] else 0,
-        'after_rejection': len(pathways) - 1 if plan and not plan['accepted'] else 0,
-        'joint_search': joint_search_models,
-        'final': extra_runs // len(seeds) - joint_search_models,
+        'after_rejection': fallback_models + (len(pathways) - 1 if plan and not plan['accepted'] else 0),
+        'extra_probes': len(extra_checks),
+        'joint_search': 0 if design_only else search_models,
+        'ranked_search': search_models if design_only else 0,
+        'final': extra_runs // len(seeds) - search_models,
     }
     report['final_design'] = {
-        'dropped': dropped, 'steps': steps, 'retrained_cost': baseline - final_score,
+        'dropped': dropped, 'steps': steps, 'selection_rounds': selection_rounds,
+        'final_checks': final_checks, 'retrained_cost': baseline - final_score,
         'extra_training_runs': extra_runs,
         'total_training_runs_excluding_intact': decision_runs + extra_runs,
     }
@@ -557,7 +657,7 @@ def run_calibrated_suite(args, seeds, defaults):
         test_out = out.with_name(f'{out.stem}_test.json')
         test_report = {
             'validation_report': out.name, 'dropped': dropped,
-            'test_wf1': evaluate_checkpoints(final_commands),
+            ('test_entity_f1' if args.dataset == 'CoNLL2003' else 'test_wf1'): evaluate_checkpoints(final_commands),
         }
         test_out.write_text(json.dumps(test_report, indent=2) + '\n', encoding='utf-8')
         print(test_out)
@@ -713,10 +813,10 @@ def parse_args():
         required=True,
         choices=[
             'rq1', 'rq2', 'source', 'fourpath', 'fourpath_unfrozen',
-            'sixpath', 'new_corpora', 'dialogue_acts', 'rq3', 'sessions', 'all',
+            'sixpath', 'new_corpora', 'dialogue_acts', 'pubmed_rct', 'conll2003', 'rq3', 'sessions', 'all',
         ],
     )
-    parser.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP'])
+    parser.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP', 'PubMedRCT', 'CoNLL2003'])
     parser.add_argument('--meld-split', choices=['MELD-F', 'MELD-C', 'MELD-P'])
     parser.add_argument('--feature-set', default='auto', choices=['auto', 'wavlm_clip', 'sdt', 'cached', 'affectdenseface', 'roberta'])
     parser.add_argument('--session-cond', default='dynamic', choices=['dynamic', 'additive'])
@@ -733,15 +833,21 @@ def parse_args():
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--protocol', choices=('valid', 'test'),
                         help='Use validation for design selection, or test for the retrospective comparison')
-    parser.add_argument('--protocol-strategy', choices=('full', 'prior-offset', 'drop-lowest-ranked'), default='full',
-                        help='Use a new control, screen and use the existing prior, or remove the lowest-ranked pathway')
+    parser.add_argument('--protocol-strategy', choices=('full', 'full-retrain', 'prior-offset', 'drop-lowest-ranked', 'stepwise-design'),
+                        default='full', help='Choose a calibration or design-search strategy')
     parser.add_argument('--tolerance', type=float, help='Override the protocol tolerance and center the band on it')
     parser.add_argument('--eval-valid', action='store_true', help='Record validation scores alongside test scores in the full matrix')
     parser.add_argument('--evaluate-test', action='store_true', help='Score the final validation-selected design on the test split')
     prior = parser.add_mutually_exclusive_group()
     prior.add_argument('--probe-first-offset', type=float, help='Override the known offset for the same corpus and removal')
     prior.add_argument('--no-corpus-prior', action='store_true', help='Run the probe and control without a prior offset')
-    parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 15')
+    parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 18')
+    parser.add_argument('--resampling-probe', help='Run the extra Table 20 seeds for this probe and the all-off control')
+    parser.add_argument('--context-free-experts', action='store_true', help='Run the S5 one-utterance expert setting')
+    parser.add_argument('--extra-probes', type=int, choices=(1, 2, 3), default=0,
+                        help='Test the closest calibrated labels outside the final design (Table 5)')
+    parser.add_argument('--text-encoder-top-layers', type=int, choices=(1, 2, 4, 8),
+                        help='Train only this many top RoBERTa blocks in fourpath_unfrozen')
     args = parser.parse_args()
     if args.evaluate_test and args.protocol != 'valid':
         parser.error('--evaluate-test requires --protocol valid')
@@ -753,6 +859,16 @@ def parse_args():
         parser.error('--protocol-strategy and --tolerance require --protocol')
     if args.joint_pairs and (args.protocol or args.suite not in ('fourpath', 'sixpath')):
         parser.error('--joint-pairs requires the full fourpath or sixpath suite')
+    if args.resampling_probe and (
+        args.protocol or args.joint_pairs or args.suite not in ('fourpath', 'fourpath_unfrozen', 'sixpath')
+    ):
+        parser.error('--resampling-probe requires fourpath, fourpath_unfrozen, or sixpath without --protocol or --joint-pairs')
+    if args.text_encoder_top_layers is not None and args.suite != 'fourpath_unfrozen':
+        parser.error('--text-encoder-top-layers requires --suite fourpath_unfrozen')
+    if args.context_free_experts and (args.suite != 'fourpath' or args.dataset != 'IEMOCAP'):
+        parser.error('--context-free-experts requires --suite fourpath --dataset IEMOCAP')
+    if args.extra_probes and (not args.protocol or args.protocol_strategy != 'full'):
+        parser.error('--extra-probes requires --protocol and the full strategy')
     return args
 
 
@@ -760,6 +876,10 @@ def main():
     args = parse_args()
     if args.suite == 'dialogue_acts':
         args.dataset = 'DailyDialogActs'
+    if args.suite == 'pubmed_rct':
+        args.dataset = 'PubMedRCT'
+    if args.suite == 'conll2003':
+        args.dataset = 'CoNLL2003'
     with open(args.config, 'r', encoding='utf-8') as f:
         cfg = json.load(f)
     args.dataset_configs = cfg['datasets']
@@ -776,7 +896,7 @@ def main():
         'source': suite_source,
         **{
             name: (lambda args, seeds, suite=name: multi_path_commands(args, seeds, suite)[4])
-            for name in ('fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts')
+            for name in ('fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts', 'pubmed_rct', 'conll2003')
         },
         'new_corpora': suite_new_corpora,
         'rq3': suite_rq3,
@@ -789,13 +909,15 @@ def main():
         'fourpath': multimodal, 'fourpath_unfrozen': english,
         'sixpath': args.dataset == 'MELD', 'new_corpora': True,
         'dialogue_acts': args.dataset == 'DailyDialogActs',
+        'pubmed_rct': args.dataset == 'PubMedRCT',
+        'conll2003': args.dataset == 'CoNLL2003',
         'rq3': multimodal, 'sessions': True,
     }
     if args.suite != 'all' and not supported[args.suite]:
         raise ValueError(f'The paper does not run {args.suite} on {args.dataset}')
     if args.protocol:
-        if args.suite not in ('rq2', 'fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts'):
-            raise ValueError('--protocol applies to rq2, fourpath, fourpath_unfrozen, sixpath and dialogue_acts')
+        if args.suite not in ('rq2', 'fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts', 'pubmed_rct', 'conll2003'):
+            raise ValueError('--protocol requires a pathway-removal suite')
         if args.probe_first_offset is None and not args.no_corpus_prior and args.suite != 'rq2':
             args.probe_first_offset = cfg['defaults'].get('bias_probe_priors', {}).get(args.dataset)
         if args.protocol_strategy == 'prior-offset' and args.probe_first_offset is None:
@@ -809,6 +931,13 @@ def main():
                 print(subprocess.list2cmdline(cmd))
             if args.protocol_strategy == 'drop-lowest-ranked':
                 print('Retrain only the final design without the pathway of smallest reliance')
+            elif args.protocol_strategy == 'stepwise-design':
+                print('Retrain successive prefixes of the ablation ranking until the cost reaches the tolerance')
+            elif args.protocol_strategy == 'full-retrain':
+                print('Retrain every single removal, then test cumulative candidates in order of measured cost')
+                for key in pathways:
+                    for cmd in retrained[key]:
+                        print(subprocess.list2cmdline(cmd))
             else:
                 print('Fixed-weight all-off evaluation')
                 for cmd in fixed['all']:
@@ -826,7 +955,7 @@ def main():
         cmds = []
         for key in (
             'rq1', 'rq2', 'source', 'fourpath', 'fourpath_unfrozen',
-            'sixpath', 'new_corpora', 'dialogue_acts', 'rq3', 'sessions',
+            'sixpath', 'new_corpora', 'dialogue_acts', 'pubmed_rct', 'conll2003', 'rq3', 'sessions',
         ):
             if supported[key] and (key != 'sessions' or args.dataset == 'IEMOCAP'):
                 cmds.extend(builders[key](args, seeds))

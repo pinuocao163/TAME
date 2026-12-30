@@ -311,7 +311,7 @@ def parse_args():
     parser = argparse.ArgumentParser()
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--rq2-json')
-    source.add_argument('--published', action='store_true', help='Render the published Figures 3–8 from their plotting sources')
+    source.add_argument('--published', action='store_true', help='Render the published Figures 3–12 from their plotting sources')
     parser.add_argument('--seeds-json', default=None)
     parser.add_argument('--fig7-json', default=None)
     parser.add_argument('--fig8-json', default=None)
@@ -325,7 +325,11 @@ def main():
     if args.published:
         destination = Path(args.out_dir)
         destination.mkdir(parents=True, exist_ok=True)
-        names = ('relnec_large', 'recovery_large', 'calibration_costs', 'dynseeds', 'placement_extra', 'controls')
+        names = (
+            'relnec_large', 'recovery_large', 'calibration_costs', 'unfreeze_ramp',
+            'dynseeds', 'controls',
+            'offsets_heatmap', 'band_sensitivity', 'protocol_resampling', 'risk_compute',
+        )
         for name in names:
             with matplotlib.rc_context():
                 source = Path(__file__).with_name('paper_figures') / f'{name}.py'

@@ -1,5 +1,5 @@
 """Figure 3: Reliance (left, open) and necessity (right, filled, 95% CIs) on MELD and IEMOCAP S5.
-Output: relnec_large.pdf at exact ACL column width (3.03 in). Values from Tables 6 and 7."""
+Output: relnec_large.pdf at exact ACL column width (3.03 in)."""
 from pathlib import Path
 import matplotlib as mpl
 mpl.use('Agg')
@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 
 OUT = Path(__file__).resolve().with_suffix('.pdf')
 NAVY, BLUE, RED, GOLD, GREEN, INK, GRID = (
-    '#27456F', '#3E82B4', '#BB4A38', '#B47418', '#217A6F', '#1C2530', '#E5E9F0'
+    '#24436B', '#3D7EA6', '#C04A3A', '#B8761A', '#1F7A6E', '#1C2530', '#E6EBF2'
 )
 W = 3.03
 
@@ -65,16 +65,18 @@ def plot(out_path=OUT):
         ],
     }
     lab = {
-        'MELD': [(.74, .37), (.51, -.17), (.40, .25), (.22, .07)],
-        'IEMO': [(.92, .43), (.55, -.20), (.68, .30), (.34, .08)],
+        'MELD': [(.75, .39), (.53, -.16), (.40, .24), (.21, .05)],
+        'IEMO': [(.92, .44), (.57, -.19), (.69, .31), (.33, .06)],
     }
 
-    fig, axs = plt.subplots(1, 2, figsize=(W, 1.95), sharey=True)
+    fig, axs = plt.subplots(1, 2, figsize=(W, 1.98), sharey=True)
     fig.subplots_adjust(.143, .235, .995, .825, wspace=.05)
     for ax, k, t, l in zip(axs, ('MELD', 'IEMO'), ('MELD', 'IEMOCAP S5'), 'ab'):
-        ax.axhspan(-.4, .15, color='#E7F3F1', zorder=0)
+        ax.axhspan(-.4, .15, color='#E6F4F1', zorder=0)
         ax.axhline(.15, color=GREEN, lw=.8, ls=(0, (3, 2)))
         ax.axhline(0, color=INK, lw=.6)
+        if l == 'a':
+            ax.text(-.46, .04, r'$\tau=0.15$', color=GREEN, fontsize=6.4, va='center', ha='left')
         val = [
             (WHOLE[k][0][0], WHOLE[k][1][0]),
             (WHOLE[k][0][1], WHOLE[k][1][1]),

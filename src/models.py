@@ -125,7 +125,7 @@ def _deterministic_orthogonal(dim, seed=1337):
 class UnfrozenTextEncoder(nn.Module):
     """End-to-end unfrozen RoBERTa encoder for utterance-level [CLS] features (Table 7 & Table 10)."""
 
-    def __init__(self, model_name='roberta-large', max_length=128):
+    def __init__(self, model_name='roberta-large', max_length=128, top_layers=None):
         super().__init__()
         try:
             from transformers import AutoModel, AutoTokenizer
@@ -138,6 +138,13 @@ class UnfrozenTextEncoder(nn.Module):
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.encoder = AutoModel.from_pretrained(model_name)
         self.hidden_size = int(self.encoder.config.hidden_size)
+        if top_layers is not None:
+            blocks = self.encoder.encoder.layer
+            if not 1 <= top_layers <= len(blocks):
+                raise ValueError(f'top_layers must be between 1 and {len(blocks)}')
+            self.encoder.requires_grad_(False)
+            for block in blocks[-top_layers:]:
+                block.requires_grad_(True)
 
     def forward(self, raw_sentences, lengths, device):
         bsz = len(raw_sentences)
@@ -1481,26 +1488,33 @@ class TAMEDModel(nn.Module):
 
 
 class DialogueActTransformer(nn.Module):
-    """Appendix D.4 dense encoder with independently removable attention biases."""
+    """Four-layer encoder for dialogue acts or abstract sentence roles."""
 
-    def __init__(self, d_text, d_model, heads, n_classes, n_speakers, dropout, bias_modes):
+    def __init__(self, d_text, d_model, heads, n_classes, n_speakers, dropout, bias_modes,
+                 residual_routes=False, ffn_width=None):
         super().__init__()
         self.in_proj = nn.Linear(d_text, d_model)
-        self.speakers = nn.Embedding(n_speakers + 1, d_model, padding_idx=n_speakers)
+        self.speakers = None if residual_routes else nn.Embedding(n_speakers + 1, d_model, padding_idx=n_speakers)
+        self.route_weights = nn.Parameter(torch.ones(len(bias_modes))) if residual_routes else None
         self.positions = PositionalEncoding(d_model)
         self.stages = nn.ModuleList([
-            CrossModalAttention(heads, d_model, stage1_bias=True, stage1_summary=mode)
+            CrossModalAttention(heads, d_model, stage1_bias=not residual_routes, stage1_summary=mode)
             for mode in bias_modes
         ])
         self.norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in bias_modes])
-        self.ffns = nn.ModuleList([PositionwiseFeedForward(d_model, d_model, dropout) for _ in bias_modes])
+        self.ffns = nn.ModuleList([
+            PositionwiseFeedForward(d_model, ffn_width or d_model, dropout) for _ in bias_modes
+        ])
         self.dropout = nn.Dropout(dropout)
         self.classifier = nn.Linear(d_model, n_classes)
+        self.layer_modes = tuple(bias_modes)
+        self._layer_override = None
 
     def iter_moe_layers(self):
         return iter(())
 
     def set_ablation_override(self, layer_biases=None, **kwargs):
+        self._layer_override = layer_biases
         for layer, mode in zip(self.stages, layer_biases or (None,) * len(self.stages)):
             layer.set_stage1_override(mode)
 
@@ -1509,9 +1523,21 @@ class DialogueActTransformer(nn.Module):
 
     def forward(self, textf, visuf, acouf, u_mask, qmask, dia_len, bias_spk_idx=None, raw_sentences=None):
         padding = u_mask.eq(0)
-        speaker_ids = qmask.argmax(dim=-1).masked_fill(padding, self.speakers.padding_idx)
-        x = self.positions(self.in_proj(textf.transpose(0, 1)), self.speakers(speaker_ids))
-        for layer, norm, ffn in zip(self.stages, self.norms, self.ffns):
+        speaker_ids = None
+        speaker_embeddings = 0
+        if self.speakers is not None:
+            speaker_ids = qmask.argmax(dim=-1).masked_fill(padding, self.speakers.padding_idx)
+            speaker_embeddings = self.speakers(speaker_ids)
+        x = self.positions(self.in_proj(textf.transpose(0, 1)), speaker_embeddings)
+        modes = self.layer_modes if self._layer_override is None else self._layer_override
+        if self.route_weights is not None:
+            valid = (~padding).unsqueeze(-1)
+            preceding_count = (valid.cumsum(dim=1) - valid.long()).clamp_min(1)
+        for i, (layer, norm, ffn) in enumerate(zip(self.stages, self.norms, self.ffns)):
+            if self.route_weights is not None and modes[i] == 'phi':
+                states = x.masked_fill(~valid, 0)
+                preceding_mean = (states.cumsum(dim=1) - states) / preceding_count
+                x = x + self.route_weights[i] * preceding_mean
             q = norm(x)
             x = x + self.dropout(
                 layer(q, q, q, mask=padding.unsqueeze(1), spk_idx=speaker_ids, bias_spk_idx=bias_spk_idx)

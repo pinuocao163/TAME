@@ -103,12 +103,54 @@
       "n_speakers": 2,
       "batch_size": 16,
       "epochs": 50,
+      "n_heads": 4,
+      "ffn_width": 1024,
       "lr": 1e-4,
       "temp": 1.0,
       "class_weight": false,
       "default_backbone": "dialogue_act_transformer",
       "default_feature_set": "roberta",
       "pickle_name": "dailydialog_act_features.pkl",
+      "feature_dims": {"roberta": {"text": 1024, "audio": 1, "visual": 1}}
+    },
+    "PubMedRCT": {
+      "n_classes": 5,
+      "n_speakers": 1,
+      "batch_size": 32,
+      "epochs": 40,
+      "lr": 0.0001,
+      "dropout": 0.3,
+      "n_heads": 4,
+      "ffn_width": 1024,
+      "temp": 1.0,
+      "class_weight": false,
+      "default_backbone": "dialogue_act_transformer",
+      "default_feature_set": "roberta",
+      "pickle_name": "pubmed_rct20k_features.pkl",
+      "feature_dims": {
+        "roberta": {
+          "text": 1024,
+          "audio": 1,
+          "visual": 1
+        }
+      }
+    },
+    "CoNLL2003": {
+      "n_classes": 9,
+      "n_speakers": 1,
+      "batch_size": 32,
+      "epochs": 35,
+      "lr": 0.0003,
+      "temp": 1.0,
+      "class_weight": false,
+      "dropout": 0.3,
+      "weight_decay": 0.0001,
+      "n_heads": 4,
+      "ffn_width": 1024,
+      "n_layers": 8,
+      "default_backbone": "dialogue_act_transformer",
+      "default_feature_set": "roberta",
+      "pickle_name": "conll2003_features.pkl",
       "feature_dims": {"roberta": {"text": 1024, "audio": 1, "visual": 1}}
     },
     "EmoryNLP": {

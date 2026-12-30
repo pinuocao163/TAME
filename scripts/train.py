@@ -36,6 +36,7 @@ from src.models import (
     TAMEDModel,
     UnfrozenTextEncoder,
 )
+from src.metrics import entity_f1_from_windows
 
 
 def seed_everything(seed):
@@ -203,8 +204,11 @@ def build_loaders(args, ds_cfg):
         )
         return train_loader, valid_loader, test_loader
 
-    if args.dataset in ('DailyDialog', 'DailyDialogActs', 'EmoryNLP'):
+    if args.dataset in ('DailyDialog', 'DailyDialogActs', 'EmoryNLP', 'PubMedRCT', 'CoNLL2003'):
         ds_cls = EmoryNLPDataset if args.dataset == 'EmoryNLP' else DailyDialogDataset
+        speaker_args = {'use_speakers': False} if args.dataset in ('PubMedRCT', 'CoNLL2003') else {}
+        if args.dataset == 'CoNLL2003':
+            speaker_args['window_size'] = 128
         trainset = ds_cls(
             data_path,
             split='train',
@@ -212,6 +216,7 @@ def build_loaders(args, ds_cfg):
             seed=args.seed,
             text_feature_path=args.text_features,
             return_sentences=ret_sents,
+            **speaker_args,
         )
         validset = ds_cls(
             data_path,
@@ -220,6 +225,7 @@ def build_loaders(args, ds_cfg):
             seed=args.seed,
             text_feature_path=args.text_features,
             return_sentences=ret_sents,
+            **speaker_args,
         )
         testset = ds_cls(
             data_path,
@@ -228,7 +234,13 @@ def build_loaders(args, ds_cfg):
             seed=args.seed,
             text_feature_path=args.text_features,
             return_sentences=ret_sents,
+            **speaker_args,
         )
+        if args.dataset == 'CoNLL2003':
+            tags = trainset.label_names
+            expected = {'O', *(f'{prefix}-{kind}' for kind in ('PER', 'ORG', 'LOC', 'MISC') for prefix in ('B', 'I'))}
+            if tags is None or set(tags) != expected or len(tags) != len(expected):
+                raise ValueError('CoNLL2003 feature data must provide the nine BIO strings in label_names, ordered by label ID')
         train_loader = DataLoader(
             trainset, batch_size=batch_size, shuffle=True, collate_fn=trainset.collate_fn, generator=gen
         )
@@ -288,12 +300,15 @@ def build_model(args, ds_cfg):
     if args.backbone == 'dialogue_act_transformer':
         return DialogueActTransformer(
             args.d_text, args.hidden_dim, args.n_heads, n_classes, n_speakers, args.dropout, args.layer_biases,
+            residual_routes=args.dataset in ('PubMedRCT', 'CoNLL2003'),
+            ffn_width=args.dense_ffn_width,
         )
     text_encoder = None
     if args.unfreeze_text_encoder:
         text_encoder = UnfrozenTextEncoder(
             model_name=args.text_model_name,
             max_length=args.max_text_length,
+            top_layers=args.text_encoder_top_layers,
         )
         args.d_text = text_encoder.hidden_size
 
@@ -393,7 +408,8 @@ def build_optimizer(model, args):
         param_groups.append({'params': base_params, 'lr': args.lr})
     if text_enc_params:
         param_groups.append({'params': text_enc_params, 'lr': args.text_encoder_lr})
-    return optim.Adam(param_groups, lr=args.lr, weight_decay=args.weight_decay)
+    optimizer = optim.AdamW if args.dataset == 'CoNLL2003' else optim.Adam
+    return optimizer(param_groups, lr=args.lr, weight_decay=args.weight_decay)
 
 
 def load_checkpoint_into_model(model, ckpt_path, freeze_attn, eval_only, device):
@@ -423,6 +439,7 @@ def run_epoch(
     n_speakers,
     device,
     optimizer=None,
+    scheduler=None,
     train=False,
     collect_dialogues=False,
 ):
@@ -432,6 +449,7 @@ def run_epoch(
     all_labels = []
     all_probs = []
     dialogue_records = []
+    is_ner = args.dataset == 'CoNLL2003'
 
     is_single = args.backbone != 'multimodal_9branch'
     lambda_bal = 0.0 if (args.no_balance or args.variant in ('dense_single', 'dense_two_path')) else args.lambda_bal
@@ -514,6 +532,8 @@ def run_epoch(
             if train:
                 loss.backward()
                 optimizer.step()
+                if scheduler is not None:
+                    scheduler.step()
 
             losses.append(float(loss.item()))
 
@@ -529,7 +549,7 @@ def run_epoch(
                 all_probs.append(b_probs)
                 all_preds.append(b_preds)
                 all_labels.append(b_labels)
-                if collect_dialogues:
+                if collect_dialogues or (is_ner and not train):
                     dialogue_records.append({
                         'id': vids[b],
                         'labels': b_labels.tolist(),
@@ -556,6 +576,7 @@ def run_epoch(
         'loss': float(np.mean(losses)) if losses else 0.0,
         'wf1': round(wf1_raw, 2),
         'wf1_raw': wf1_raw,
+        'entity_f1_raw': entity_f1_from_windows(dialogue_records, dataloader.dataset.label_names) if is_ner and not train else None,
         'mf1': round(mf1_raw, 2),
         'mf1_raw': mf1_raw,
         'acc': round(acc_raw, 2),
@@ -639,7 +660,7 @@ def parse_args():
     parser.add_argument(
         '--dataset',
         default='IEMOCAP',
-        choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP'],
+        choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP', 'PubMedRCT', 'CoNLL2003'],
     )
     parser.add_argument('--meld-split', choices=['MELD-F', 'MELD-C', 'MELD-P'])
     parser.add_argument('--test-session', type=int, default=5, choices=[1, 2, 3, 4, 5])
@@ -659,8 +680,9 @@ def parse_args():
     parser.add_argument('--valid-ratio', type=float, default=None)
 
     parser.add_argument('--unfreeze-text-encoder', action='store_true')
+    parser.add_argument('--text-encoder-top-layers', type=int)
     parser.add_argument('--text-model-name', default='roberta-large')
-    parser.add_argument('--text-encoder-lr', type=float, default=2e-5)
+    parser.add_argument('--text-encoder-lr', type=float, help='Override the shared model learning rate for the text encoder')
     parser.add_argument('--max-text-length', type=int, default=128)
 
     parser.add_argument('--seed', type=int, default=42)
@@ -716,7 +738,8 @@ def parse_args():
     expert_context = parser.add_mutually_exclusive_group()
     expert_context.add_argument('--context-free-experts', action='store_true')
     expert_context.add_argument('--same-turn-experts', action='store_true')
-    parser.add_argument('--layer-biases', nargs=4, choices=['phi', 'zero'], default=('phi',) * 4)
+    parser.add_argument('--layer-biases', nargs='+', choices=['phi', 'zero'])
+    parser.add_argument('--dense-ffn-width', type=int)
     parser.add_argument('--router-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
     parser.add_argument('--expert-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
     parser.add_argument('--dense-single-width', type=int, default=None)
@@ -750,7 +773,7 @@ def parse_args():
     parser.add_argument('--eval-stage1-av-summary', default=None, choices=['phi', 'zero'])
     parser.add_argument('--eval-fusion-summary', default=None, choices=['phi', 'zero', 'drop'])
     parser.add_argument('--eval-branch-gate-summary', default=None, choices=['phi', 'zero', 'drop'])
-    parser.add_argument('--eval-layer-biases', nargs=4, choices=['phi', 'zero'])
+    parser.add_argument('--eval-layer-biases', nargs='+', choices=['phi', 'zero'])
 
     parser.add_argument('--output-dir', default='results')
     parser.add_argument('--run-name', default=None)
@@ -781,6 +804,17 @@ def resolve_defaults(args, cfg):
         raise ValueError('--same-turn-experts requires the nine-branch backbone')
     if args.eval_layer_biases is not None and args.backbone != 'dialogue_act_transformer':
         raise ValueError('--eval-layer-biases requires the dialogue-act Transformer')
+    if args.text_encoder_top_layers is not None and not args.unfreeze_text_encoder:
+        raise ValueError('--text-encoder-top-layers requires --unfreeze-text-encoder')
+    if args.backbone == 'dialogue_act_transformer':
+        n_layers = ds_cfg.get('n_layers', 4)
+        if args.layer_biases is None:
+            args.layer_biases = ('phi',) * n_layers
+        for modes in (args.layer_biases, args.eval_layer_biases):
+            if modes is not None and len(modes) != n_layers:
+                raise ValueError(f'Layer removal flags require exactly {n_layers} values for {args.dataset}')
+        if args.dense_ffn_width is None:
+            args.dense_ffn_width = ds_cfg.get('ffn_width')
 
     if args.d_text is None:
         args.d_text = dims['text']
@@ -790,6 +824,8 @@ def resolve_defaults(args, cfg):
         args.d_visual = dims['visual']
     if args.lr is None:
         args.lr = ds_cfg['lr']
+    if args.text_encoder_lr is None:
+        args.text_encoder_lr = args.lr
     if args.batch_size is None:
         args.batch_size = ds_cfg['batch_size']
     if args.epochs is None:
@@ -823,7 +859,7 @@ def resolve_defaults(args, cfg):
         'dense_two_width',
     ):
         if getattr(args, key) is None:
-            setattr(args, key, defaults[key])
+            setattr(args, key, ds_cfg.get(key, defaults[key]))
     args.resolved_feature_set = feat_set
     return ds_cfg
 
@@ -879,24 +915,29 @@ def main():
     tag = args.run_name or f'{args.dataset}_{args.variant}_{args.placement}_{args.expert_cond}_{args.bias_mode}_s{args.seed}'
 
     best_epoch = 0
-    best_valid_wf1 = -1.0
+    best_valid_score = -1.0
+    score_key = 'entity_f1_raw' if args.dataset == 'CoNLL2003' else 'wf1_raw'
     best_state = copy.deepcopy(model.state_dict())
     optimistic_max_test_wf1 = None
     optimistic_max_test_epoch = None
 
     if not args.eval_only:
         optimizer = build_optimizer(model, args)
+        scheduler = None
+        if args.dataset == 'CoNLL2003':
+            warmup = max(1, round(0.05 * len(train_loader) * args.epochs))
+            scheduler = optim.lr_scheduler.LambdaLR(optimizer, lambda step: min(1.0, (step + 1) / warmup))
         for epoch in range(1, args.epochs + 1):
             run_epoch(
                 model, loss_ce, loss_kl, loss_edl, train_loader,
-                args, n_classes, n_speakers, device, optimizer=optimizer, train=True,
+                args, n_classes, n_speakers, device, optimizer=optimizer, scheduler=scheduler, train=True,
             )
             valid_res = run_epoch(
                 model, loss_ce, loss_kl, loss_edl, valid_loader,
                 args, n_classes, n_speakers, device, train=False,
             )
-            if valid_res['wf1_raw'] > best_valid_wf1:
-                best_valid_wf1 = valid_res['wf1_raw']
+            if valid_res[score_key] > best_valid_score:
+                best_valid_score = valid_res[score_key]
                 best_epoch = epoch
                 best_state = copy.deepcopy(model.state_dict())
             if args.track_optimistic_test:
@@ -955,11 +996,14 @@ def main():
         'bias_mode': args.bias_mode,
         'seed': args.seed,
         'best_epoch': best_epoch,
-        'best_valid_wf1': round(best_valid_wf1, 4) if best_valid_wf1 >= 0 else None,
+        'best_valid_wf1': round(best_valid_score, 4) if best_valid_score >= 0 and score_key == 'wf1_raw' else None,
+        'best_valid_entity_f1': round(best_valid_score, 4) if best_valid_score >= 0 and score_key == 'entity_f1_raw' else None,
         'valid_wf1': valid_eval_res['wf1'] if valid_eval_res is not None else None,
         'valid_wf1_raw': valid_eval_res['wf1_raw'] if valid_eval_res is not None else None,
         'test_wf1': test_res.get('wf1'),
         'test_wf1_raw': test_res.get('wf1_raw'),
+        'valid_entity_f1_raw': valid_eval_res['entity_f1_raw'] if valid_eval_res is not None else None,
+        'test_entity_f1_raw': test_res.get('entity_f1_raw'),
         'test_mf1': test_res.get('mf1'),
         'test_mf1_raw': test_res.get('mf1_raw'),
         'test_acc': test_res.get('acc'),
@@ -974,6 +1018,8 @@ def main():
     with open(summary_path, 'w', encoding='utf-8') as f:
         json.dump(summary, f, indent=2)
     score_keys = ('valid_wf1',) if args.valid_only else ('test_wf1', 'test_mf1', 'test_acc')
+    if args.dataset == 'CoNLL2003':
+        score_keys = ('valid_entity_f1_raw',) if args.valid_only else ('test_entity_f1_raw',)
     print(json.dumps({key: summary[key] for key in ('run', 'best_epoch', *score_keys, 'total_params')}))
 
 

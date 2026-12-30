@@ -31,6 +31,7 @@ from src.metrics import (
     evaluate_check_suite,
     evaluate_kpath_calibration,
     evaluate_offset_sources,
+    evaluate_protocol_uncertainty,
     evaluate_ranking_pairs,
     evaluate_recovery_suite,
     evaluate_single_seed_calibration,
@@ -42,6 +43,7 @@ from src.metrics import (
     non_inferiority_test,
     paired_contrast_bootstrap_ci,
     paired_dialogue_bootstrap_ci,
+    search_ranked_design,
     select_removal_set,
     summarize_protocol_budget,
     tost_equivalence_test,
@@ -169,6 +171,7 @@ def cmd_recovery_accounts(args):
         kp_out = {}
         fixed_off = 0.20 if args.fixed_offset is None else args.fixed_offset
         for name, cfg in kp_data.items():
+            encoder = cfg.get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen')
             kp_out[name] = evaluate_kpath_calibration(
                 cfg['J'],
                 cfg['F_singles'],
@@ -184,6 +187,7 @@ def cmd_recovery_accounts(args):
                 n_seeds=cfg.get('n_seeds', 5),
                 decision_threshold=args.threshold,
                 reference_offset=cfg.get('reference_offset') if args.probe_first_offset is None else args.probe_first_offset,
+                is_frozen=(encoder == 'frozen'),
             )
         result['kpath'] = kp_out
         grouped = {}
@@ -231,7 +235,8 @@ def replay_tolerances(estimates, settings, args, fixed_offset):
                 reference_offset=original['reference_offset'],
             )
             rows = compare_pathway_decisions(rel, nec, control, plan, fixed_offset=fixed_offset,
-                                             threshold=tolerance, n_seeds=seeds, ablation_borderline=True)
+                                             threshold=tolerance, n_seeds=seeds, ablation_borderline=True,
+                                             is_frozen=(arm.get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen') == 'frozen'))
             for strategy, row in rows.items():
                 totals_for_strategy = totals.setdefault(strategy, {'training_runs': 0, 'wrong': 0})
                 for key in totals_for_strategy:
@@ -299,20 +304,28 @@ def cmd_structural_check(args):
     backbone = ds_cfg.get('default_backbone', 'multimodal_9branch') if args.backbone == 'auto' else args.backbone
 
     if backbone == 'dialogue_act_transformer':
-        if args.removal_kind != 'bias':
-            raise ValueError('The dialogue-act Transformer supports attention-bias removal')
+        residual_routes = args.dataset in ('PubMedRCT', 'CoNLL2003')
+        n_layers = ds_cfg.get('n_layers', 4)
+        layers = range(1, n_layers + 1)
+        expected_kind = 'residual' if residual_routes else 'bias'
+        if args.removal_kind not in (None, expected_kind):
+            raise ValueError(f'This Transformer supports {expected_kind} removal')
 
         def build_act(removed):
             return DialogueActTransformer(
-                dims['text'], defaults['single_stream_hidden_dim'], defaults['n_heads'],
-                ds_cfg['n_classes'], ds_cfg['n_speakers'], defaults['dropout'],
-                ['zero' if i in removed else 'phi' for i in range(1, 5)],
+                dims['text'], defaults['single_stream_hidden_dim'], ds_cfg.get('n_heads', defaults['n_heads']),
+                ds_cfg['n_classes'], ds_cfg['n_speakers'], ds_cfg.get('dropout', defaults['dropout']),
+                ['zero' if i in removed else 'phi' for i in layers], residual_routes=residual_routes,
+                ffn_width=ds_cfg.get('ffn_width'),
             )
 
-        removals = {f'layer_{i}': build_act({i}) for i in range(1, 5)}
-        removals['all'] = build_act({1, 2, 3, 4})
-        return inspect_structural_check(build_act(set()), retrained_models=removals)
+        removals = {f'layer_{i}': build_act({i}) for i in layers}
+        removals['all'] = build_act(set(layers))
+        return inspect_structural_check(build_act(set()), retrained_models=removals, removal_kind=expected_kind)
 
+    if args.removal_kind == 'residual':
+        raise ValueError('Residual route removal is defined for the PubMed and CoNLL Transformers')
+    removal_kind = args.removal_kind or 'bias'
     def _build(**overrides):
         placement = overrides.get('placement', args.placement)
         if backbone != 'multimodal_9branch':
@@ -371,7 +384,7 @@ def cmd_structural_check(args):
         )
 
     model_intact = _build()
-    if args.removal_kind == 'whole':
+    if removal_kind == 'whole':
         retrained = {
             'router': _build(placement='input'),
             'experts': _build(placement='gate'),
@@ -400,7 +413,7 @@ def cmd_structural_check(args):
             retrained['view_fusion'] = _build(fusion_summary='zero')
             retrained['branch_gates'] = _build(branch_gate_summary='zero')
 
-    return inspect_structural_check(model_intact, retrained_models=retrained, removal_kind=args.removal_kind)
+    return inspect_structural_check(model_intact, retrained_models=retrained, removal_kind=removal_kind)
 
 
 def cmd_val_frozen_protocol(args):
@@ -482,6 +495,34 @@ def cmd_protocol_check(args):
     return {'table11a_check': check_res, 'table11b_offset_sources': offset_res}
 
 
+def cmd_protocol_bootstrap(args):
+    with open(args.dialogue_arms_json, encoding='utf-8') as stream:
+        specs = json.load(stream)
+    with (REPO_ROOT / 'configs' / 'datasets.json').open(encoding='utf-8') as stream:
+        bias_priors = json.load(stream)['defaults']['bias_probe_priors']
+    for setting in specs.values():
+        if args.probe_first_offset is None and setting.get('corpus') in bias_priors:
+            setting.setdefault('reference_offset', bias_priors[setting['corpus']])
+        for key in ('J', 'F_all', 'T_all'):
+            setting[key] = load_arm_records(setting[key])
+        for key in ('F_singles', 'T_singles'):
+            setting[key] = {pathway: load_arm_records(paths) for pathway, paths in setting[key].items()}
+        if 'extended' in setting:
+            extended = setting['extended']
+            for key in ('J', 'F_all', 'T_all', 'T_probe'):
+                extended[key] = load_arm_records(extended[key])
+            extended['F_singles'] = {
+                pathway: load_arm_records(paths) for pathway, paths in extended['F_singles'].items()
+            }
+    extended = any('extended' in setting for setting in specs.values())
+    if extended and not all('extended' in setting for setting in specs.values()):
+        raise ValueError('For a mixed-seed comparison, supply the extended arms for every setting')
+    kwargs = dict(n_draws=args.draws, seed=args.seed, reference_offset=args.probe_first_offset, extended=extended)
+    result = evaluate_protocol_uncertainty(specs, **kwargs)
+    result['seed_only'] = evaluate_protocol_uncertainty(specs, resample_dialogues=False, **kwargs)
+    return result
+
+
 def _parse_drop_spec(spec):
     if spec in (None, '', 'none'):
         return []
@@ -507,6 +548,7 @@ def cmd_design_summary(args):
             shared_upstream_source=test.get('shared_upstream_source', True),
             n_seeds=test['n_seeds'],
             reference_offset=valid.get('reference_offset'),
+            is_frozen=(test.get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen') == 'frozen'),
         )
     designs, joint_rows = {}, {}
     for name, published in data['table14_designs'].items():
@@ -523,7 +565,24 @@ def cmd_design_summary(args):
             reference_offset=arm.get('reference_offset'),
         )
         pairs = {frozenset(pair.split('+')): row for pair, row in data['table15_joint_removals'].get(name, {}).items()}
-        full, full_steps = select_removal_set(nec, lambda pair: pairs[pair]['Nec'], skip_by_single_sum=True)
+        bounds = {
+            frozenset(group.split('+')): row
+            for group, row in data.get('design_search_stopping_bounds', {}).get(name, {}).items()
+        }
+
+        def _measured_cost(candidate):
+            if len(candidate) == 1:
+                return nec[next(iter(candidate))]
+            if candidate in pairs:
+                return pairs[candidate]['Nec']
+            return bounds[candidate]['Nec_at_least']
+
+        full, full_steps = select_removal_set(nec, _measured_cost, skip_by_single_sum=True)
+        stepwise, stepwise_steps = search_ranked_design(rel, _measured_cost)
+        for step in stepwise_steps:
+            if frozenset(step['candidate']) in bounds:
+                step['necessity_lower_bound'] = step.pop('necessity_estimate')
+        stepwise_runs = len(stepwise_steps) * n_seeds
 
         def replay_design(check):
             recovered = set(check['retrain_individually'])
@@ -531,9 +590,11 @@ def cmd_design_summary(args):
             cost = {key: nec[key] if key in recovered else rel[key] - offset for key in rel}
 
             def _joint_cost(pair):
+                if not accepted:
+                    return _measured_cost(pair)
                 if pair in pairs:
-                    return pairs[pair]['Rel'] - offset if accepted else pairs[pair]['Nec']
-                return sum(cost[key] for key in pair)
+                    return pairs[pair]['Rel'] - offset
+                return bounds[pair]['Nec_hat_at_least']
 
             dropped, steps = select_removal_set(
                 cost, _joint_cost,
@@ -559,14 +620,17 @@ def cmd_design_summary(args):
         full_runs = (len(nec) + full_joint_fits) * n_seeds
         protocol_runs = sum(model_counts.values()) * n_seeds
         designs[name] = {
-            'full_dropped': full, 'protocol_dropped': decisions,
+            'full_dropped': full, 'protocol_dropped': decisions, 'stepwise_dropped': stepwise,
             'matches_published_designs': (
                 full == _parse_drop_spec(published['full_drop'])
                 and decisions == _parse_drop_spec(published['protocol_drop'])
+                and stepwise == full
             ),
             'full_runs_through_final_design': full_runs,
             'protocol_runs_through_final_design': protocol_runs,
             'published_stepwise_runs': published.get('stepwise_runs'),
+            'stepwise_runs': stepwise_runs,
+            'stepwise_steps': stepwise_steps,
             'full_decision_runs': len(nec) * n_seeds,
             'protocol_decision_runs': plan['protocol_runs'],
             'full_training_models': {'single': len(nec), 'joint': full_joint_fits},
@@ -579,7 +643,10 @@ def cmd_design_summary(args):
             'published_full_gpu_hours': published['full_hours'],
             'published_protocol_gpu_hours': published['protocol_hours'],
             'published_stepwise_gpu_hours': published.get('stepwise_hours'),
-            'matches_published_runs': full_runs == published['full_runs'] and protocol_runs == published['protocol_runs'],
+            'matches_published_runs': (
+                full_runs == published['full_runs'] and protocol_runs == published['protocol_runs']
+                and stepwise_runs == published.get('stepwise_runs', stepwise_runs)
+            ),
         }
         if pairs:
             joint_rows[name] = {
@@ -645,14 +712,14 @@ def cmd_design_summary(args):
 
     totals['full_gpu_hours'] = _round_hours(row['published_full_gpu_hours'] for row in designs.values())
     totals['protocol_gpu_hours'] = _round_hours(row['published_protocol_gpu_hours'] for row in designs.values())
-    totals['stepwise_runs'] = sum(row['published_stepwise_runs'] for row in designs.values() if row['published_stepwise_runs'] is not None)
+    totals['stepwise_runs'] = sum(row['stepwise_runs'] for row in designs.values())
     totals['stepwise_gpu_hours'] = _round_hours(row['published_stepwise_gpu_hours'] for row in designs.values() if row['published_stepwise_gpu_hours'] is not None)
     frozen_designs = [row for name, row in designs.items() if 'unfrozen' not in name.lower()]
     totals['frozen_full_runs'] = sum(row['full_runs_through_final_design'] for row in frozen_designs)
     totals['frozen_protocol_runs'] = sum(row['protocol_runs_through_final_design'] for row in frozen_designs)
     totals['frozen_full_gpu_hours'] = _round_hours(row['published_full_gpu_hours'] for row in frozen_designs)
     totals['frozen_protocol_gpu_hours'] = _round_hours(row['published_protocol_gpu_hours'] for row in frozen_designs)
-    totals['frozen_stepwise_runs'] = sum(row['published_stepwise_runs'] for row in frozen_designs if row['published_stepwise_runs'] is not None)
+    totals['frozen_stepwise_runs'] = sum(row['stepwise_runs'] for row in frozen_designs)
     totals['frozen_stepwise_gpu_hours'] = _round_hours(row['published_stepwise_gpu_hours'] for row in frozen_designs if row['published_stepwise_gpu_hours'] is not None)
     totals['cold_start'] = {key: sum(row['cold_start'][key] for row in designs.values())
                             for key in ('decision_runs', 'final_runs')}
@@ -665,6 +732,51 @@ def cmd_design_summary(args):
             totals_for_strategy = strategy_totals.setdefault(strategy, dict.fromkeys(keys, 0))
             for key in keys:
                 totals_for_strategy[key] += row[key]
+    def replay_context_routes(setting):
+        rel, nec = setting['Rel_singles'], setting['Nec_singles']
+        offset = setting['Rel_all'] - setting['Nec_all']
+        seeds = setting['n_seeds']
+        plan = check_calibration_protocol(
+            rel, offset, rec_singles={key: rel[key] - nec[key] for key in rel}, n_seeds=seeds,
+        )
+        measured = set(plan['retrain_individually'])
+        costs = {key: nec[key] if key in measured else rel[key] - offset for key in rel}
+        rows = {
+            key: {'Rel': value, 'Nec': nec[key], 'Rec': value - nec[key], 'Nec_hat': value - offset,
+                  'error': value - offset - nec[key], 'keep': costs[key] >= 0.15 - 1e-12}
+            for key, value in rel.items()
+        }
+        result = {'protocol': plan, 'pathways': rows, 'control_offset': offset}
+        joint = {frozenset(keys.split('+')): row for keys, row in setting.get('joint_removals', {}).items()}
+        if not joint:
+            return result
+
+        def corrected_joint(keys):
+            row = joint[keys]
+            return row['Rel'] - offset if 'Rel' in row else row['Nec_hat_at_least']
+
+        protocol_drop, steps = select_removal_set(costs, corrected_joint)
+        for step in steps:
+            key = frozenset(step['candidate'])
+            if key in joint and 'Nec_hat_at_least' in joint[key]:
+                step['necessity_lower_bound'] = step.pop('necessity_estimate')
+        full_drop, full_steps = select_removal_set(nec, lambda keys: joint[keys]['Nec'], skip_by_single_sum=True)
+        full_joint = sum(len(step['candidate']) > 1 and 'reason' not in step for step in full_steps)
+        final_fit = int(bool(set(protocol_drop) - measured) or len(protocol_drop) > 1)
+        full_runs = (len(nec) + full_joint) * seeds
+        protocol_runs = plan['protocol_runs'] + final_fit * seeds
+        return {
+            **result,
+            'design': {
+                'full_dropped': full_drop, 'protocol_dropped': protocol_drop, 'protocol_steps': steps,
+                'full_runs': full_runs, 'protocol_runs': protocol_runs,
+                'matches_published_runs': full_runs == setting['full_runs'] and protocol_runs == setting['protocol_runs'],
+            },
+        }
+
+    pubmed = data.get('table17_pubmed_rct')
+    conll = data.get('table19_conll2003_ner_k8')
+
     return {
         'table13_band_sensitivity': evaluate_band_sensitivity(kpath),
         'table14_designs': designs,
@@ -674,6 +786,14 @@ def cmd_design_summary(args):
                                               if name in ('MELD-F_K4', 'S5_K4') for row in rows.values()])),
         'joint_removal_mae_including_k6': float(np.mean(pair_errors)),
         'table16_dialogue_acts': {'protocol': act_plan, 'pathways': table16, 'design': act_design},
+        'table17_pubmed_rct': replay_context_routes(pubmed) if pubmed else None,
+        'table19_conll2003_ner_k8': replay_context_routes(conll) if conll else None,
+        'table13_unfreeze_ramp_reported': data.get('table12_layerwise_unfreezing_meld_k4'),
+        'table20_uncertainty_reported': data.get('table23_additional_checks', {}).get('table20_uncertainty_aware_resampling'),
+        'table5_additional_probes_reported': data.get('table5_additional_probes'),
+        'table4_other_components_reported': data.get('table19_other_metrics_components_reported', {}).get('other_components_pubmed_rct_k4'),
+        'table4_input_masking_reported': data.get('table23_additional_checks', {}).get('roberta_unmodified_pubmed_rct_top2'),
+        'table18_protocol_resampling_reported': data.get('table18_protocol_resampling_reported'),
         'validation_locked_reported': data['validation_locked'],
         'table12_validation_locked_reported': data.get('table12_validation_locked_reported'),
         'validation_locked_rounded_replay': {
@@ -871,7 +991,7 @@ def parse_args():
 
     p_str = sub.add_parser('structural-check')
     p_str.add_argument('--config', default=str(REPO_ROOT / 'configs' / 'datasets.json'))
-    p_str.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP'])
+    p_str.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP', 'PubMedRCT', 'CoNLL2003'])
     p_str.add_argument('--feature-set', default='auto', choices=['auto', 'wavlm_clip', 'sdt', 'cached', 'affectdenseface', 'roberta'])
     p_str.add_argument('--backbone', default='auto')
     p_str.add_argument('--variant', default='tamed')
@@ -879,7 +999,7 @@ def parse_args():
     p_str.add_argument('--expert-cond', default='dynamic')
     p_str.add_argument('--top-k', type=int, default=0)
     p_str.add_argument('--separate-stage2', action='store_true')
-    p_str.add_argument('--removal-kind', default='bias', choices=['bias', 'whole'])
+    p_str.add_argument('--removal-kind', choices=['bias', 'whole', 'residual'])
     p_str.add_argument('--k-paths', type=int, default=2, choices=[2, 4, 6])
 
     p_vf = sub.add_parser('val-frozen-protocol')
@@ -898,8 +1018,14 @@ def parse_args():
     p_chk.add_argument('--borderline-low', type=float, default=0.10)
     p_chk.add_argument('--borderline-high', type=float, default=0.20)
 
+    p_protocol_boot = sub.add_parser('protocol-bootstrap')
+    p_protocol_boot.add_argument('--dialogue-arms-json', required=True)
+    p_protocol_boot.add_argument('--draws', type=int, default=10000)
+    p_protocol_boot.add_argument('--seed', type=int, default=42)
+    p_protocol_boot.add_argument('--probe-first-offset', type=float, help='Use an established prior offset in each draw')
+
     p_design = sub.add_parser('design-summary')
-    p_design.add_argument('--input-json', default=str(REPO_ROOT / 'results' / 'table12_table16_designs.json'))
+    p_design.add_argument('--input-json', default=str(REPO_ROOT / 'results' / 'table12_table18_designs.json'))
     p_design.add_argument('--kpath-json', default=str(REPO_ROOT / 'results' / 'table10_kpath_summary.json'))
 
     p_ss = sub.add_parser('single-seed')
@@ -961,6 +1087,7 @@ def main():
         'structural-check': cmd_structural_check,
         'val-frozen-protocol': cmd_val_frozen_protocol,
         'protocol-check': cmd_protocol_check,
+        'protocol-bootstrap': cmd_protocol_bootstrap,
         'design-summary': cmd_design_summary,
         'single-seed': cmd_single_seed,
         'subsets': cmd_subsets,

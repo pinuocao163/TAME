@@ -279,11 +279,13 @@ class TextERCDataset(Dataset):
         seed=42,
         text_feature_path=None,
         return_sentences=False,
+        use_speakers=True,
+        window_size=None,
     ):
         with open(path, 'rb') as f:
             payload = pickle.load(f)
         self.data_t = _load_feature_map(text_feature_path) if text_feature_path else payload['text']
-        self.speakers = payload['speakers']
+        self.speakers = payload['speakers'] if use_speakers else None
         self.labels = payload['labels']
         self.sentences = payload.get('sentences', {})
         self.n_speakers = int(n_speakers)
@@ -292,26 +294,33 @@ class TextERCDataset(Dataset):
 
         key_map = {'train': 'train_ids', 'valid': 'valid_ids', 'test': 'test_ids'}
         self.keys = list(payload[key_map[split]])
-        self.len = len(self.keys)
+        self.label_names = payload.get('label_names')
+        self.windows = None if window_size is None else [
+            (key, start, start + window_size)
+            for key in self.keys for start in range(0, len(self.labels[key]), window_size)
+        ]
+        self.len = len(self.keys if self.windows is None else self.windows)
 
     def __getitem__(self, index):
-        vid = self.keys[index]
-        text = torch.FloatTensor(self.data_t[vid])
-        n_utts = len(self.labels[vid])
+        vid, start, end = (self.keys[index], 0, None) if self.windows is None else self.windows[index]
+        text = torch.FloatTensor(self.data_t[vid][start:end])
+        labels = self.labels[vid][start:end]
+        n_utts = len(labels)
         dummy = torch.zeros((n_utts, 1), dtype=torch.float32)
-        qmask = _encode_local_speakers(self.speakers[vid], n_speakers=self.n_speakers)
+        qmask = (_encode_local_speakers(self.speakers[vid][start:end], n_speakers=self.n_speakers)
+                 if self.speakers is not None else torch.ones(n_utts, 1))
         item = (
             text,
             dummy,
             dummy,
             qmask,
             torch.FloatTensor([1] * n_utts),
-            torch.LongTensor(self.labels[vid]),
-            vid,
+            torch.LongTensor(labels),
+            vid if self.windows is None else (vid, start),
         )
         if self.return_sentences:
-            sents = [str(s) for s in self.sentences.get(vid, [''] * n_utts)]
-            return item + (sents,)
+            sents = [str(s) for s in self.sentences.get(vid, [''] * len(self.labels[vid]))]
+            return item + (sents[start:end],)
         return item
 
     def __len__(self):

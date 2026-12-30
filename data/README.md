@@ -11,6 +11,8 @@ Raw datasets and pre-extracted feature binaries are not bundled in this reposito
 | M3ED | `data/m3ed_multimodal_features.pkl` | `wavlm_clip` (`768/1024/768`), `affectdenseface` (`768/1024/342`) |
 | DailyDialog | `data/dailydialog_features.pkl` | `roberta` (`1024`, text-only) |
 | DailyDialog dialogue acts | `data/dailydialog_act_features.pkl` | `roberta` (`1024`, text-only) |
+| PubMed RCT 20k | `data/pubmed_rct20k_features.pkl` | `roberta` (`1024`, text-only) |
+| CoNLL-2003 | `data/conll2003_features.pkl` | `roberta` (`1024`, text-only) |
 | EmoryNLP | `data/emorynlp_features.pkl` | `roberta` (`1024`, text-only) |
 
 ## Obtaining Datasets and Features
@@ -28,6 +30,12 @@ Raw datasets and pre-extracted feature binaries are not bundled in this reposito
 - **M3ED**: Dictionary produced by `scripts/prepare_m3ed.py` with dialogue-keyed `text`, `audio`, `visual`, `speakers`, `labels`, `series`, and optional raw `sentences`, plus the split lists. The script accepts feature `.pt` dictionaries or directories of per-utterance `.npy` files.
 - **DailyDialog / EmoryNLP**: Dictionary with keys `text`, `speakers`, `labels`, `train_ids`, `valid_ids`, `test_ids` (and optional `sentences`).
 - **DailyDialog dialogue acts**: Use the same dialogue-keyed feature format and official split. Put zero-based dialogue-act labels (`0` through `3`) in `labels`. The runner uses the DailyDialog batch size, learning rate and epoch count as defaults because Appendix D.4 does not list separate optimization settings.
+- **PubMed RCT 20k**: Use a dictionary with `text`, `labels`, `train_ids`, `valid_ids` and `test_ids` from the official split. Key `text` and `labels` by abstract ID and keep the original sentence order. Use one 1024-dimensional feature row per sentence and a consistent integer mapping of the five roles to `0`–`4`. Speaker annotations are unnecessary. Training uses 32 abstracts per batch, 40 epochs and dropout 0.3. The route scalars start at 1 because the paper leaves their initialization unspecified.
+- **CoNLL-2003**: Use the same dictionary with the official split. Key `text` and `labels` by original sentence ID. Each word's feature is the 1024-dimensional final RoBERTa-Large state of its first subword. Include `label_names` in integer label order with `O` and the `B-`/`I-` tags for PER, ORG, LOC and MISC. The runner windows the word rows at 128 and rejoins their labels and predictions before computing exact entity-span F1.
+
+```bash
+python scripts/extract_features.py conll2003 --train eng.train --valid eng.testa --test eng.testb --out data/conll2003_features.pkl
+```
 
 ## Feature Extraction Specifications
 

@@ -16,6 +16,37 @@ def macro_f1_from_counts(labels, preds):
     return float(f1_score(labels, preds, average='macro', zero_division=0) * 100.0)
 
 
+def entity_f1_from_windows(records, label_names):
+    """Micro F1 of exact BIO spans, joining the windows of each original sentence."""
+    def spans(labels):
+        found = set()
+        start, active = 0, ''
+        for pos, label in enumerate([*labels, 'O']):
+            prefix, _, entity = label.partition('-')
+            if prefix == 'I' and entity == active:
+                continue
+            if active:
+                found.add((start, pos, active))
+            start, active = pos, entity
+        return found
+
+    sentences = {}
+    for record in records:
+        sentence, start = record['id']
+        sentences.setdefault(sentence, {})[start] = record
+    tp = gold_n = pred_n = 0
+    for windows in sentences.values():
+        gold, pred = [], []
+        for _, record in sorted(windows.items()):
+            gold.extend(label_names[i] for i in record['labels'])
+            pred.extend(label_names[i] for i in record['preds'])
+        gold, pred = spans(gold), spans(pred)
+        tp += len(gold & pred)
+        gold_n += len(gold)
+        pred_n += len(pred)
+    return 200.0 * tp / (gold_n + pred_n) if gold_n + pred_n else 0.0
+
+
 def _flatten_dialogues(dialogue_records, idx=None):
     if idx is None:
         idx = range(len(dialogue_records))
@@ -614,7 +645,21 @@ def select_removal_set(single_costs, joint_cost, threshold=0.15, skip_by_single_
     return selected, steps
 
 
-def _pathway_decision_rules(reliance, necessity, recovery_all, protocol, fixed_offset, ablation_borderline=False):
+def search_ranked_design(reliance, retrained_cost, threshold=0.15):
+    """Train only the successively larger prefixes of the ablation ranking."""
+    selected, steps = [], []
+    for pathway in sorted(reliance, key=reliance.get):
+        candidate = [*selected, pathway]
+        cost = retrained_cost(frozenset(candidate))
+        drop = cost < threshold - 1e-12
+        steps.append({'candidate': candidate, 'necessity_estimate': cost, 'drop': drop})
+        if not drop:
+            break
+        selected = candidate
+    return selected, steps
+
+
+def _pathway_decision_rules(reliance, necessity, recovery_all, protocol, fixed_offset, ablation_borderline=False, is_frozen=None):
     keys = set(reliance)
     probe = protocol['probe_key']
     low, high = protocol['borderline_band']
@@ -640,6 +685,8 @@ def _pathway_decision_rules(reliance, necessity, recovery_all, protocol, fixed_o
         'probe_as_offset_no_prior': (probe_est, borderline(probe_est) | {probe} if probe_est else keys, 0),
         'full_protocol': (control, set(protocol['retrain_individually']), int(protocol['control_trained'])),
     }
+    if is_frozen is not None:
+        rules['control_only_if_frozen'] = (control, borderline(control), 1) if is_frozen else (necessity, keys, 0)
     if ablation_borderline:
         rules['ablation_with_borderline_retraining'] = (reliance, borderline(reliance), 0)
     prior = protocol['reference_offset']
@@ -660,10 +707,12 @@ def _pathway_keeps(reliance, necessity, estimates, trained, threshold):
 
 
 def compare_pathway_decisions(reliance, necessity, recovery_all, protocol, *, fixed_offset=0.20,
-                              threshold=0.15, n_seeds=5, ablation_borderline=False):
+                              threshold=0.15, n_seeds=5, ablation_borderline=False, is_frozen=None):
     """Decision and training costs for the strategies in Tables 3 and 12."""
     keys = set(reliance)
-    specs = _pathway_decision_rules(reliance, necessity, recovery_all, protocol, fixed_offset, ablation_borderline)
+    specs = _pathway_decision_rules(
+        reliance, necessity, recovery_all, protocol, fixed_offset, ablation_borderline, is_frozen=is_frozen
+    )
     rows = {}
     for name, (estimates, trained, controls) in specs.items():
         errors = [abs(estimates[k] - necessity[k]) for k in keys - trained] if estimates is not None else []
@@ -1024,6 +1073,7 @@ def evaluate_validation_frozen_protocol(
     decision_threshold=0.15,
     n_seeds=5,
     reference_offset=None,
+    is_frozen=None,
 ):
     """Freeze the entire pathway decision on validation and assess it against test retraining."""
     val_proto = check_calibration_protocol(
@@ -1086,7 +1136,7 @@ def evaluate_validation_frozen_protocol(
     if val_rec_all is not None and set(val_rec_singles) == set(val_rel_singles):
         val_nec = {k: rel - val_rec_singles[k] for k, rel in val_rel_singles.items()}
         val_retrain_keep = {k: val_nec[k] >= decision_threshold - 1e-12 for k in val_nec}
-        rules = _pathway_decision_rules(val_rel_singles, val_nec, val_rec_all, val_proto, 0.20)
+        rules = _pathway_decision_rules(val_rel_singles, val_nec, val_rec_all, val_proto, 0.20, is_frozen=is_frozen)
         calibrated_keys = set(val_rel_singles) - retrained_set
         for policy, (estimates, trained, controls) in rules.items():
             kept = _pathway_keeps(val_rel_singles, val_nec, estimates, trained, decision_threshold)
@@ -1475,11 +1525,13 @@ def _is_dialogue_record_settings(settings_dict):
     return False
 
 
-def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000, arm_keys=None):
+def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000, arm_keys=None,
+                          dialogue_seed=None, resample_dialogues=True, seed_draw_width=None):
     if arm_keys is None:
         arm_keys = ('F_11', 'F_01', 'F_10', 'F_00', 'T_01', 'T_10', 'T_00')
     cells = align_dialogue_records({key: cells[key] for key in arm_keys})
     rng = np.random.RandomState(seed)
+    dialogue_rng = rng if dialogue_seed is None else np.random.RandomState(dialogue_seed)
     n_seeds = len(cells[arm_keys[0]])
     n_dlg = _num_dialogues(cells[arm_keys[0]][0])
     n_classes = _infer_n_classes({k: cells[k] for k in arm_keys})
@@ -1509,14 +1561,20 @@ def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000, a
     done = 0
     while done < n_draws:
         bs = min(chunk_size, n_draws - done)
-        if crossed:
+        if seed_draw_width is not None:
+            uniforms = rng.random_sample((bs, seed_draw_width))
+            seed_idx = (uniforms[:, :n_seeds] * n_seeds).astype(int)
+        elif crossed:
             seed_idx = rng.randint(0, n_seeds, size=(bs, n_seeds))
         else:
             seed_idx = np.broadcast_to(np.arange(n_seeds)[None, :], (bs, n_seeds))
-        dlg_draws = rng.randint(0, n_dlg, size=(bs, n_dlg))
-        dlg_w = np.zeros((bs, n_dlg), dtype=np.float64)
-        row_ids = np.repeat(np.arange(bs), n_dlg)
-        np.add.at(dlg_w, (row_ids, dlg_draws.ravel()), 1.0)
+        if resample_dialogues:
+            dlg_draws = dialogue_rng.randint(0, n_dlg, size=(bs, n_dlg))
+            dlg_w = np.zeros((bs, n_dlg), dtype=np.float64)
+            row_ids = np.repeat(np.arange(bs), n_dlg)
+            np.add.at(dlg_w, (row_ids, dlg_draws.ravel()), 1.0)
+        else:
+            dlg_w = np.ones((bs, n_dlg), dtype=np.float64)
 
         rows_bs = np.arange(bs)[:, None]
         for ak in arm_keys:
@@ -1531,6 +1589,154 @@ def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000, a
             arm_boot[ak][done:done + bs] = wf1_bs[rows_bs, seed_idx].mean(axis=1)
         done += bs
     return point_scores, arm_boot
+
+
+def evaluate_protocol_uncertainty(settings, n_draws=10000, seed=42, threshold=0.15,
+                                  probe_threshold=0.08, borderline_band=(0.10, 0.20), reference_offset=None,
+                                  extended=False, resample_dialogues=True):
+    """Replay Table 20 on paired seed draws, with optional crossed dialogue resampling."""
+    if not settings or n_draws < 2:
+        raise ValueError('Protocol resampling requires settings and at least two draws')
+    strategies = ['point_5s_default', 'strict_90ci_5s', 'ci_band_borderline_5s']
+    if extended:
+        strategies.extend(('gray_zone_5to15s_ci_band', 'uniform_15s_ipc'))
+    groups = {strategy: {} for strategy in strategies}
+    reference_diff = ablation_full_diff = ablation_draw_diff = total = 0
+    for index, setting in enumerate(settings.values()):
+        names = tuple(setting['F_singles'])
+        cells = {'J': setting['J'], 'F_all': setting['F_all'], 'T_all': setting['T_all']}
+        for k in names:
+            cells[f'F:{k}'] = setting['F_singles'][k]
+            cells[f'T:{k}'] = setting['T_singles'][k]
+        setting_seed = seed + index
+        dialogue_seed = setting_seed ^ 0x9E3779B9
+        if extended:
+            extra = setting['extended']
+            if len(cells['J']) != 5 or len(extra['J']) != 15:
+                raise ValueError('Mixed resampling requires five common seeds and fifteen extended seeds')
+            extended_probe = extra['probe']
+            if extended_probe not in names or extra['F_singles'].keys() != setting['F_singles'].keys():
+                raise ValueError('Supply an extended fixed-weight removal for each pathway and a known probe')
+            extra_cells = {key: extra[key] for key in ('J', 'F_all', 'T_all')}
+            extra_cells.update({f'F:{key}': records for key, records in extra['F_singles'].items()})
+            extra_cells[f'T:{extended_probe}'] = extra['T_probe']
+            align_dialogue_records({
+                **{key: records for key, records in cells.items()},
+                **{f'extended/{key}': records[:5] for key, records in extra_cells.items()},
+            })
+            _, extra_draws = _bootstrap_arm_scores(extra_cells, n_draws, setting_seed, arm_keys=tuple(extra_cells),
+                                                  dialogue_seed=dialogue_seed, seed_draw_width=15,
+                                                  resample_dialogues=resample_dialogues)
+        pt, draws = _bootstrap_arm_scores(cells, n_draws, setting_seed, arm_keys=tuple(cells),
+                                         dialogue_seed=dialogue_seed, seed_draw_width=15,
+                                         resample_dialogues=resample_dialogues)
+        prior = setting.get('reference_offset', reference_offset)
+        structural = setting.get('keeps_param_count', True) and setting.get('shared_upstream_source', True)
+        encoder = setting.get('encoder', 'frozen')
+        full_keep = np.array([pt['J'] - pt[f'T:{k}'] >= threshold - 1e-12 for k in names])
+        nec = np.column_stack([draws['J'] - draws[f'T:{k}'] for k in names])
+        common_rec = np.column_stack([draws[f'T:{k}'] - draws[f'F:{k}'] for k in names])
+        draw_keep = nec >= threshold - 1e-12
+
+        def arm_data(scores, recoveries):
+            n = np.column_stack([scores['J'] - scores[f'F:{k}'] for k in names])
+            off = scores['T_all'] - scores['F_all']
+            corrected = n - off[:, None]
+            return n, off, corrected, recoveries, corrected.std(axis=0, ddof=1)
+
+        base = arm_data(draws, common_rec)
+        if extended:
+            extended_index = names.index(extended_probe)
+            extra_rec = common_rec.copy()
+            extra_rec[:, extended_index] = extra_draws[f'T:{extended_probe}'] - extra_draws[f'F:{extended_probe}']
+            upgrade = arm_data(extra_draws, extra_rec)
+            extended_nec = extra_draws['J'] - extra_draws[f'T:{extended_probe}']
+        gap_draws = common_rec - base[1][:, None]
+        gap_ci = np.percentile(gap_draws - gap_draws.mean(axis=0), [5, 95], axis=0)
+        ablation_keep = base[0] >= threshold - 1e-12
+        reference_diff += int(np.count_nonzero(draw_keep != full_keep))
+        ablation_full_diff += int(np.count_nonzero(ablation_keep != full_keep))
+        ablation_draw_diff += int(np.count_nonzero(ablation_keep != draw_keep))
+        total += n_draws * len(names)
+        base_seed_count = len(cells['J'])
+        for strategy in strategies:
+            group = groups[strategy].setdefault(encoder, dict(
+                accepted=0, setting_draws=0, decisions=0, wrong=0, wrongly_dropped=0,
+                diff_full=0, diff_same_draw=0, decision_runs=0,
+            ))
+            group['setting_draws'] += n_draws
+            group['decisions'] += n_draws * len(names)
+
+        for d in range(n_draws):
+            common_probe = int(base[0][d].argmax())
+            common_gap = abs(gap_draws[d, common_probe])
+            if prior is not None:
+                common_gap = max(common_gap, abs(common_rec[d, common_probe] - prior))
+            for strategy in strategies:
+                gray = strategy == 'gray_zone_5to15s_ci_band'
+                use_extra = strategy == 'uniform_15s_ipc' or (gray and 0.05 < common_gap <= 0.11 and structural)
+                rel, offset, corrected, recovery, se = upgrade if use_extra else base
+                probe = int(rel[d].argmax())
+                recovery_probe = recovery[d, probe]
+                early = prior is not None and abs(recovery_probe - prior) > probe_threshold + 1e-12
+                control_used = structural and (not early or (gray and use_extra))
+                gap = recovery_probe - offset[d]
+                accepted = control_used and not early and abs(gap) <= probe_threshold + 1e-12
+                if gray and not use_extra:
+                    control_used = structural
+                    accepted = structural and common_gap <= 0.05 + 1e-12
+                if strategy == 'strict_90ci_5s':
+                    accepted = accepted and np.max(np.abs(gap + gap_ci[:, probe])) <= probe_threshold + 1e-12
+                if accepted:
+                    if gray or strategy == 'ci_band_borderline_5s':
+                        retrained = np.abs(corrected[d] - threshold) <= np.maximum(0.05, se) + 1e-9
+                    else:
+                        lo, hi = borderline_band
+                        retrained = (corrected[d] >= lo - 1e-9) & (corrected[d] <= hi + 1e-9)
+                    retrained[probe] = True
+                else:
+                    retrained = np.ones(len(names), dtype=bool)
+
+                est_keep = corrected[d] >= threshold - 1e-12
+                calibration_only = np.where(retrained, full_keep, est_keep)
+                all_costs = np.where(retrained, draw_keep[d], est_keep)
+                extra_probe = use_extra and probe == extended_index
+                if extra_probe:
+                    all_costs[probe] = extended_nec[d] >= threshold - 1e-12
+                group = groups[strategy][encoder]
+                group['accepted'] += int(accepted)
+                group['wrong'] += int(np.count_nonzero(calibration_only != full_keep))
+                group['wrongly_dropped'] += int(np.count_nonzero(full_keep & ~calibration_only))
+                group['diff_full'] += int(np.count_nonzero(all_costs != full_keep))
+                group['diff_same_draw'] += int(np.count_nonzero(all_costs != draw_keep[d]))
+                group['decision_runs'] += base_seed_count * (int(retrained.sum()) + int(control_used))
+                if use_extra:
+                    group['decision_runs'] += 10 * (1 + int(extra_probe) + int(control_used))
+
+    def summarize(by_encoder):
+        for group in by_encoder.values():
+            group['acceptance_rate'] = group['accepted'] / group['setting_draws']
+        return {
+            'by_encoder': by_encoder,
+            'accepted_frozen_pct': round(100.0 * by_encoder['frozen']['acceptance_rate'], 1) if 'frozen' in by_encoder else None,
+            'accepted_unfrozen_pct': round(100.0 * by_encoder['unfrozen']['acceptance_rate'], 1) if 'unfrozen' in by_encoder else None,
+            'wrong_rate': sum(group['wrong'] for group in by_encoder.values()) / total,
+            'wrongly_dropped_rate': sum(group['wrongly_dropped'] for group in by_encoder.values()) / total,
+            'diff_full_rate': sum(group['diff_full'] for group in by_encoder.values()) / total,
+            'diff_same_draw_rate': sum(group['diff_same_draw'] for group in by_encoder.values()) / total,
+            'mean_decision_runs': sum(group['decision_runs'] for group in by_encoder.values()) / n_draws,
+        }
+
+    summary = {strategy: summarize(groups[strategy]) for strategy in strategies}
+    result = {
+        **summary['point_5s_default'], 'n_draws': int(n_draws), 'strategies': summary,
+        'full_retraining_diff_full_rate': reference_diff / total,
+        'ablation_diff_full_rate': ablation_full_diff / total,
+        'ablation_diff_same_draw_rate': ablation_draw_diff / total,
+    }
+    if extended:
+        result['mixed_15_seeds'] = summary['uniform_15s_ipc']
+    return result
 
 
 def compare_redundancy_estimators_bootstrap(dialogue_settings, n_draws=10000, alpha=0.05, seed=42):
@@ -1926,6 +2132,7 @@ def evaluate_kpath_calibration(
     n_seeds=5,
     decision_threshold=0.15,
     reference_offset=None,
+    is_frozen=None,
 ):
     """Evaluate K-pathway (K=4, K=6, etc.) calibration with control, fixed offset, pooled offset, and protocol (Table 10)."""
     names = list(f_singles.keys())
@@ -2017,7 +2224,7 @@ def evaluate_kpath_calibration(
         'protocol': protocol,
         'decision_comparison': compare_pathway_decisions(
             rel_singles, nec_singles, rec_all, protocol, fixed_offset=fixed_offset,
-            threshold=decision_threshold, n_seeds=n_seeds,
+            threshold=decision_threshold, n_seeds=n_seeds, is_frozen=is_frozen,
         ),
         'mae_plain': float(np.mean(errs_plain)),
         'mae_prop': float(np.mean(errs_prop)),

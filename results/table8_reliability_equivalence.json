@@ -1,34 +1,34 @@
 {
-  "source": "Published summary values from Table 8 and Appendix D.2. Errors and intervals are in weighted F1 points. Probabilities are percentages.",
+  "source": "Published summary values from Table 9 and Appendix D.2. Errors and intervals are in weighted F1 points. Probabilities are percentages.",
   "table8a": {
     "n_pathways": 14,
     "decision_threshold": 0.15,
     "columns": ["mae", "signed_error", "wrong_5_seeds_pct", "wrong_15_seeds_pct"],
-    "plain_ablation": [0.214, 0.214, 45.7, 49.0],
-    "additive": [0.108, 0.108, 33.7, 37.6],
-    "proportional": [0.11, 0.11, 38.9, 43.5],
-    "fixed_0.20": [0.051, 0.014, 19.8, 17.2],
-    "control": [0.026, 0.001, 9.4, 2.9],
-    "control_and_probe": [0.021, -0.006, 4.3, 0.6]
+    "plain_ablation": [0.212, 0.212, 47.4, 49.0],
+    "additive": [0.107, 0.107, 30.1, 31.4],
+    "proportional": [0.109, 0.109, 39.5, 41.1],
+    "fixed_0.20": [0.049, 0.012, 16.2, 14.0],
+    "control": [0.028, 0.001, 12.0, 3.7],
+    "control_and_probe": [0.024, -0.008, 7.4, 1.7]
   },
   "table8b": {
     "equivalence_margin": 0.1,
     "columns": ["estimate", "ci90_lower", "ci90_upper"],
     "5_seeds": {
-      "MELD-F_router": [0.03, -0.08, 0.15],
-      "MELD-F_experts": [-0.01, -0.12, 0.1],
-      "S5_router": [0.03, -0.1, 0.16],
-      "S5_experts": [-0.02, -0.15, 0.11],
+      "MELD-F_router": [0.03, -0.07, 0.14],
+      "MELD-F_experts": [-0.01, -0.11, 0.08],
+      "S5_router": [0.03, -0.11, 0.18],
+      "S5_experts": [-0.02, -0.17, 0.12],
       "pooled_control_minus_mean_single": [-0.01, -0.08, 0.06]
     },
     "15_seeds": {
-      "MELD-F_router": [0.03, -0.03, 0.09],
-      "MELD-F_experts": [0.01, -0.05, 0.07],
-      "S5_router": [0.02, -0.05, 0.09],
-      "S5_experts": [0.0, -0.06, 0.06],
-      "M3ED_router": [-0.01, -0.07, 0.05],
-      "M3ED_experts": [-0.02, -0.08, 0.04],
-      "pooled_control_minus_mean_single": [-0.02, -0.07, 0.03]
+      "MELD-F_router": [0.03, -0.02, 0.08],
+      "MELD-F_experts": [0.01, -0.04, 0.05],
+      "S5_router": [0.02, -0.06, 0.09],
+      "S5_experts": [0.0, -0.08, 0.09],
+      "M3ED_router": [-0.01, -0.08, 0.05],
+      "M3ED_experts": [-0.02, -0.07, 0.04],
+      "pooled_control_minus_mean_single": [-0.02, -0.06, 0.03]
     }
   }
 }

@@ -1,4 +1,4 @@
-"""Figure 8 (Appendix): (a) Lead of GATE in bias gain over additive JOINT and over six
+"""Figure 7 (Appendix): (a) Lead of GATE in bias gain over additive JOINT and over six
 conditioning controls replacing INPUT; (b) Gains of biased placements over one-pass F_empty
 alongside whole-summary redundancy O.
 Output: controls.pdf."""
@@ -13,12 +13,13 @@ from matplotlib.patches import Patch
 OUT = Path(__file__).resolve().with_suffix('.pdf')
 
 INK = '#1C2530'
-GRID = '#E5E9F0'
-NAVY = '#26466D'
-TEAL = '#217A70'
-RED = '#B84A39'
+GRID = '#E6EBF2'
+NAVY = '#24436B'
+TEAL = '#1F7A6E'
+RED = '#C04A3A'
 PALE_RED = '#F8ECEA'
-PURPLE = '#6C5696'
+PURPLE = '#65509D'
+PALE_PURPLE = '#EDE9F6'
 
 mpl.rcParams.update({
     'font.family': 'Arial', 'font.size': 7.8, 'axes.labelsize': 8.2, 'axes.titlesize': 8.4,
@@ -56,8 +57,8 @@ def clean(ax):
 
 
 def plot(out_path=OUT):
-    fig = plt.figure(figsize=(3.4893, 4.20))
-    ax_a = fig.add_axes([.138, .632, .848, .300])
+    fig = plt.figure(figsize=(3.4893, 4.30))
+    ax_a = fig.add_axes([.138, .635, .848, .295])
     ax_b = fig.add_axes([.138, .125, .848, .296])
 
     # Panel (a)
@@ -90,31 +91,38 @@ def plot(out_path=OUT):
              ha='center', va='top', fontsize=8.3, fontweight='bold')
 
     # Panel (b)
-    x2 = np.arange(len(ONEPASS))
-    bw = 0.205
-    offs = [-0.345, -0.115, 0.115, 0.345]
+    step = 1.50
+    x2 = np.arange(len(ONEPASS)) * step
+    bw = 0.215
+    offs = [-0.405, -0.135, 0.135, 0.405]
+    for g in range(len(ONEPASS)):
+        if g % 2 == 1:
+            ax_b.axvspan(x2[g] - step / 2, x2[g] + step / 2, color='#F6F8FB', zorder=0, lw=0)
+        if g > 0:
+            ax_b.axvline(x2[g] - step / 2, color='#CBD5E1', lw=.7, ls='--', zorder=1)
+
     for i, (lbl, vg, vj, vi, ns, vo) in enumerate(ONEPASS):
-        ax_b.bar(i + offs[0], vg, width=bw, color=NAVY, zorder=3)
-        ax_b.bar(i + offs[1], vj, width=bw, color=TEAL, zorder=3)
+        xc = x2[i]
+        ax_b.bar(xc + offs[0], vg, width=bw, color=NAVY, zorder=3)
+        ax_b.bar(xc + offs[1], vj, width=bw, color=TEAL, zorder=3)
         if ns:
-            ax_b.bar(i + offs[2], vi, width=bw, facecolor=PALE_RED, edgecolor=RED, lw=1.0, zorder=3)
+            ax_b.bar(xc + offs[2], vi, width=bw, facecolor=PALE_RED, edgecolor=RED, lw=.95, zorder=3)
         else:
-            ax_b.bar(i + offs[2], vi, width=bw, color=RED, zorder=3)
-        ax_b.plot([i + offs[3], i + offs[3]], [0, vo], color=PURPLE, lw=1.6, solid_capstyle='butt', zorder=3)
-        ax_b.plot(i + offs[3], vo, 'D', ms=5.6, mfc=PURPLE, mec='white', mew=.5, zorder=4)
+            ax_b.bar(xc + offs[2], vi, width=bw, color=RED, zorder=3)
+        ax_b.bar(xc + offs[3], vo, width=bw, color=PURPLE, zorder=3)
 
-        ax_b.text(i + offs[0], vg + 0.025, f'{vg:.2f}', ha='center', va='bottom',
-                  color=NAVY, fontsize=6.9, fontweight='bold')
-        ax_b.text(i + offs[1], vj + 0.025, f'{vj:.2f}', ha='center', va='bottom',
-                  color=TEAL, fontsize=6.9)
-        ax_b.text(i + offs[2] + (0.015 if ns else 0.0), vi + 0.025,
+        ax_b.text(xc + offs[0], vg + 0.025, f'{vg:.2f}', ha='center', va='bottom',
+                  color=NAVY, fontsize=6.0, fontweight='bold')
+        ax_b.text(xc + offs[1], vj + 0.025, f'{vj:.2f}', ha='center', va='bottom',
+                  color=TEAL, fontsize=5.95)
+        ax_b.text(xc + offs[2] + (0.015 if ns else 0.0), vi + 0.025,
                   f'{vi:.2f}' + ('\u00b0' if ns else ''),
-                  ha='center', va='bottom', color=RED, fontsize=6.9)
-        ax_b.text(i + offs[3], vo + 0.055, f'{vo:.2f}', ha='center', va='bottom',
-                  color=PURPLE, fontsize=6.9, fontweight='bold')
+                  ha='center', va='bottom', color=RED, fontsize=5.8)
+        ax_b.text(xc + offs[3], vo + 0.025, f'{vo:.2f}', ha='center', va='bottom',
+                  color=PURPLE, fontsize=6.0, fontweight='bold')
 
-    ax_b.set_xlim(-0.52, len(ONEPASS) - 0.48)
-    ax_b.set_ylim(0.0, 1.15)
+    ax_b.set_xlim(-step / 2, x2[-1] + step / 2)
+    ax_b.set_ylim(0.0, 1.18)
     ax_b.set_xticks(x2, [g[0] for g in ONEPASS], fontsize=7.0)
     ax_b.set_yticks([0.0, 0.3, 0.6, 0.9], ['0.0', '0.3', '0.6', '0.9'])
     ax_b.set_ylabel('Gain over $F_\\varnothing$ / $O$ (pts)', labelpad=3)
@@ -124,12 +132,12 @@ def plot(out_path=OUT):
         Patch(fc=NAVY),
         Patch(fc=TEAL),
         Patch(fc=RED),
-        Line2D([], [], color=PURPLE, lw=1.4, marker='D', ms=5.0, mfc=PURPLE, mec=PURPLE),
+        Patch(fc=PURPLE),
     ]
     ax_b.legend(
         h_b, ['GATE', 'JOINT', 'INPUT (pale: \u00b0)', 'Redundancy $O$'],
         loc='lower center', bbox_to_anchor=(.5, 1.00), ncol=4, frameon=False,
-        handlelength=1.0, handletextpad=.3, columnspacing=.65, fontsize=7.1,
+        handlelength=1.0, handletextpad=.3, columnspacing=.62, fontsize=7.0,
     )
     fig.text(.56, .014, '(b) Gains over one-pass $F_\\varnothing$ and redundancy $O$',
              ha='center', va='bottom', fontsize=8.3, fontweight='bold')

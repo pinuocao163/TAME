@@ -4,8 +4,8 @@
     "F_singles": {
       "router": 66.69,
       "experts": 66.9,
-      "first_stage": 66.72,
-      "view_fusion": 66.82
+      "first_stage": 66.73,
+      "view_fusion": 66.85
     },
     "T_singles": {
       "router": 66.85,
@@ -13,7 +13,7 @@
       "first_stage": 66.9,
       "view_fusion": 66.95
     },
-    "F_all": 66.12,
+    "F_all": 66.13,
     "T_all": 66.26,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
@@ -24,18 +24,18 @@
   "S5_K4": {
     "J": 74.09,
     "F_singles": {
-      "router": 73.46,
-      "experts": 73.77,
-      "first_stage": 73.57,
-      "view_fusion": 73.73
+      "router": 73.45,
+      "experts": 73.76,
+      "first_stage": 73.56,
+      "view_fusion": 73.64
     },
     "T_singles": {
       "router": 73.75,
       "experts": 74.03,
       "first_stage": 73.81,
-      "view_fusion": 74.01
+      "view_fusion": 73.96
     },
-    "F_all": 72.7,
+    "F_all": 72.69,
     "T_all": 72.97,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
@@ -46,7 +46,7 @@
   "M3ED_K4": {
     "J": 58.0,
     "F_singles": {
-      "router": 57.39,
+      "router": 57.34,
       "experts": 57.5,
       "first_stage": 57.44,
       "view_fusion": 57.49
@@ -70,18 +70,18 @@
     "F_singles": {
       "router": 66.7,
       "experts": 66.9,
-      "first_stage_text": 66.74,
+      "first_stage_text": 66.72,
       "first_stage_av": 66.89,
-      "view_fusion": 66.82,
-      "branch_gates": 66.73
+      "view_fusion": 66.76,
+      "branch_gates": 66.88
     },
     "T_singles": {
       "router": 66.86,
       "experts": 67.07,
-      "first_stage_text": 66.91,
-      "first_stage_av": 67.05,
-      "view_fusion": 66.95,
-      "branch_gates": 66.88
+      "first_stage_text": 66.88,
+      "first_stage_av": 67.03,
+      "view_fusion": 66.89,
+      "branch_gates": 67.0
     },
     "F_all": 65.82,
     "T_all": 65.96,
@@ -90,6 +90,29 @@
     "shared_upstream_source": true,
     "n_seeds": 5,
     "reference_offset": 0.17
+  },
+  "S5_1utt_K4": {
+    "encoder": "frozen",
+    "J": 71.64,
+    "F_singles": {
+      "router": 71.18,
+      "experts": 70.97,
+      "first_stage": 71.13,
+      "view_fusion": 71.33
+    },
+    "T_singles": {
+      "router": 71.53,
+      "experts": 71.37,
+      "first_stage": 71.5,
+      "view_fusion": 71.57
+    },
+    "F_all": 70.02,
+    "T_all": 70.26,
+    "shared_keys": ["router", "experts"],
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "n_seeds": 5,
+    "reference_offset": 0.24
   },
   "MELD-F_unfrozen_K4": {
     "J": 67.11,
