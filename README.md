@@ -13,7 +13,7 @@ This repository implements:
 - **Reliance vs. Necessity, Shared Recovery & Calibrated Ablation (RQ2 & RQ3, Tables 2–5 & 10–21, Figs. 3–7)**:
   - Fixed-weight ablation ($F_S$) vs. retrained evaluation ($T_S$) for bias removal ($h_\Phi \to h_0$) and whole-summary removal ($h = 0$).
   - Four accounts of recovery (**Takeover**, **Additive**, **Proportional**, **Shared**), repair overlap $\Omega = \mathrm{Rec}(a) + \mathrm{Rec}(b) - \mathrm{Rec}(ab) = O - O_F$, ratio $\gamma$, fixed-offset transfer ($0.20$), single-control calibration ($\hat{\eta} = \mathrm{Rec}(S_{\text{all}})$), control+probe pooled calibration ($\hat{\eta}_{\text{pool}} = \frac{1}{2}[\mathrm{Rec}(S_{\text{all}}) + \mathrm{Rec}(k^*)]$), and equal-budget redundancy comparison ($\hat{O}_{\text{all}} = O_F + \mathrm{Rec}(S_{\text{all}})$ vs. $\hat{O}_{\text{probe}} = O_F + \mathrm{Rec}(k^*)$).
-  - Source controls include frozen or separate attention, layer-wise unfreezing of top `0 / 1 / 2 / 4 / 8 / 24` RoBERTa-Large layers on MELD-F ($K=4$; Table 13), and placebo perturbations at the router, experts, or both. The same-turn expert control keeps both modalities in a branch while masking other turns. Dense Transformers predict DailyDialog dialogue acts ($K=4$, Tables 4 & 20), PubMed RCT 20k sentence roles ($K=4$ residual routes, skip connections, attention heads, and unmodified RoBERTa-Large input-sentence masking, Tables 4 & 20), and CoNLL-2003 NER ($K=8$ residual routes on frozen RoBERTa-Large, Tables 4 & 20).
+  - Source controls include frozen or separate attention, layer-wise unfreezing of top `0 / 1 / 2 / 4 / 8 / 24` RoBERTa-Large layers on MELD-F ($K=4$; Table 13), placebo perturbations at `0.5x / 1x / 2x` scale (`--placebo-scale`), pathway dropout during training (`--pathway-dropout`), and `50% / 150%` retraining budgets (`--epoch-scale`, Appendix A.4 & Table 10). The same-turn expert control keeps both modalities in a branch while masking other turns. Dense Transformers predict DailyDialog dialogue acts ($K=4$, Tables 4 & 20), PubMed RCT 20k sentence roles ($K=4$ residual routes, skip connections, attention heads, unmodified RoBERTa-Large input-sentence masking, and unmodified decoder-only Qwen2.5-1.5B four 7-layer attention groups `L1-7`..`L22-28`, Tables 4 & 20), and CoNLL-2003 NER ($K=8$ residual routes on frozen RoBERTa-Large, Tables 4 & 20).
   - The probe-first check retrains the largest-damage pathway. When a corpus prior is used, it skips the all-off control when the probe differs from the corpus's $K=2$ validation-set prior $\eta_0^{\text{val}}$ (`0.17` on MELD, `0.24` on IEMOCAP S5, `0.27` on M3ED; Table 10 caption) by more than `0.08`. Otherwise, it trains the control and checks the probe against it. The borderline retraining band is `[0.10, 0.20]` (or noise-aware $\max(0.05,\hat{s}_k)$, Table 5 & Algorithm 1). Locked on validation data across the seven $K \ge 4$ settings (30 pathways, including the frozen context-free control `S5, 1-utt., K=4`; Tables 3 & 17), the full protocol is the only strategy matching validation-locked full retraining on `30/30` decisions on validation (`12/12` calibrated) and `28/30` against test-set full retraining (`11/12` calibrated; `30/30`, `12/12` calibrated, and `7/7` final designs under test-score replay). On DailyDialog dialogue acts (Tables 4 & 20), decisions take `10` runs vs. `20`, and the full stepwise protocol including the final design takes `15` runs vs. `25` (`-40%`).
 - **Encoders, Language Models & Statistical Inference (Appendix B.1–B.2, C & D)**:
   - Feature extraction from frozen Chinese RoBERTa-wwm-ext, WavLM-Large, and CLIP ViT-L/14, or from fine-tuned RoBERTa-Large and EmoBERTa (`scripts/extract_features.py`). The Qwen2.5-Omni-7B entry point supports Thinker feature extraction, frozen heads, LoRA, and greedy generative evaluation (`scripts/train_omni.py`).
@@ -61,11 +61,12 @@ If running the unfrozen RoBERTa text-encoder control (`--unfreeze-text-encoder`,
 ├── scripts/
 │   ├── verify_published.py          # One-command audit of all point summaries, cross-table checks, live PyTorch structural checks (Table 14), and synthetic bootstrap self-test
 │   ├── paper_figures/               # Standalone scripts rendering paper Figures 3–7 and auxiliary diagnostic plots
-│   ├── train.py                     # Unified training, validation selection, fixed-weight ablation, and --eval-valid CLI
-│   ├── evaluate.py                  # Bootstrap CIs, TOST/NI, structural-check, redundancy-compare, val-frozen-protocol, protocol-bootstrap
+│   ├── train.py                     # Unified training, validation selection, fixed-weight ablation, skip/head pathways, placebo_scale, pathway_dropout, --eval-train-ce
+│   ├── train_pretrained_pubmed.py   # Unmodified RoBERTa-Large input masking and decoder-only Qwen2.5-1.5B layer-group context masking on PubMed RCT (Table 4 & App. D.4-D.5)
+│   ├── evaluate.py                  # Bootstrap CIs, TOST/NI, structural-check (bias/whole/residual/skip/head), redundancy-compare, val-frozen-protocol, protocol-bootstrap
 │   ├── extract_features.py          # RoBERTa, Chinese RoBERTa, EmoBERTa, WavLM-Large, and CLIP ViT-L/14 pipelines (Appendix B.1)
 │   ├── train_omni.py                # Qwen2.5-Omni-7B frozen 8-expert/matched dense heads, LoRA config, and greedy generative scoring
-│   ├── run_experiments.py           # Experiment matrix runner (rq1, rq2, source, fourpath, fourpath_unfrozen, sixpath, new_corpora, rq3, sessions)
+│   ├── run_experiments.py           # Experiment matrix runner (rq1, rq2, source, saturation, fourpath, fourpath_unfrozen, sixpath, new_corpora, dialogue_acts, pubmed_*, conll2003, rq3, sessions)
 │   ├── prepare_m3ed.py              # M3ED timestamp alignment (±0.10 s, 1 fps) and 38/7/11 series-disjoint splits
 │   ├── replay_baselines.py          # Equal-budget and tuned-threshold baselines, extra probes, prior-free and stepwise costs, variance shares, pooled errors with CIs, additive check (Tables 3, 10, 15, 17–18, 21; Appendix A.4); no training
 │   ├── plot_figures.py              # Generates Figures 3–7 and auxiliary diagnostic plots
@@ -89,7 +90,7 @@ If running the unfrozen RoBERTa text-encoder control (`--unfreeze-text-encoder`,
 
 ## Data Preparation
 
-Prepare dataset feature pickles following [`data/README.md`](data/README.md). Default feature dimensions and training settings are loaded from [`configs/datasets.json`](configs/datasets.json) (Table 4):
+Prepare dataset feature pickles following [`data/README.md`](data/README.md). Default feature dimensions and training settings are loaded from [`configs/datasets.json`](configs/datasets.json) (Table 6):
 
 | Dataset | Classes | Speakers | Split (Train / Valid / Test Dialogues) | Batch Size | Epochs | LR | $\kappa$ | Class Weights |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -198,14 +199,18 @@ python scripts/evaluate.py reliability \
 python scripts/evaluate.py redundancy-compare \
   --dialogue-arms-json rq2_dialogue_arms.json --draws 10000
 
-# Executable pre-training computational-graph structural check (Section 4.4 & Table 11a)
+# Executable pre-training computational-graph structural check (Section 4.4 & Table 14)
 python scripts/evaluate.py structural-check \
   --dataset IEMOCAP --placement joint --expert-cond dynamic --removal-kind whole
+python scripts/evaluate.py structural-check \
+  --dataset PubMedRCT --backbone dialogue_act_transformer --removal-kind skip
+python scripts/evaluate.py structural-check \
+  --dataset PubMedRCT --backbone dialogue_act_transformer --removal-kind head
 
 # Validation-split probe selection & accept/reject with frozen test-split evaluation
 python scripts/evaluate.py val-frozen-protocol --input-json val_test_split_protocol.json
 
-# Table 11a–b two-part calibration check (28 settings), offset-source comparison, and failure-inclusive K>=4 budget
+# Table 15a–b two-part calibration check (29 ERC/DA settings), offset-source comparison, and failure-inclusive K>=4 budget
 python scripts/evaluate.py protocol-check --input-json results/table11_check_28_settings.json
 
 # Subset contrasts (emotion shifts vs. stable; speaker switches vs. same) + class-matched CIs (Appendix C.3)
@@ -224,27 +229,32 @@ python scripts/evaluate.py profile --dataset IEMOCAP --feature-set cached --vari
 python scripts/train_omni.py head-summary --d-in 3584 --hidden-dim 256 --n-classes 6
 python scripts/train_omni.py score-generative --predictions-json omni_preds.json
 
-# Generate all published Figures 3–10
+# Generate published Figures 3–7 (and auxiliary diagnostic plots)
 python scripts/plot_figures.py --published --out-dir results/figures
 ```
 
 ## Reproducing Paper Experiments
 
-Use `scripts/run_experiments.py` to preview (`--dry-run`) or train the TAMED experiment matrices. The prior-system comparisons in Table 5 use their respective external implementations.
+Use `scripts/run_experiments.py` to preview (`--dry-run`) or train the TAMED experiment matrices. The prior-system comparisons in Table 7 use their respective external implementations.
 
 | Suite (`--suite`) | Paper Coverage |
 | --- | --- |
-| `rq1` | Tables 1, 6 & 7, Figs. 6–7: dynamic/additive placements, sparse top-2 MoE, context-free experts, `--sg-balance`, speaker permutation, normalization policies, frozen attention, one-pass baseline |
-| `rq2` | Tables 8–9, Figs. 3–5 & 8: dynamic `joint` intact (`T11`), fixed-weight bias & whole-summary ablations, retrained counterparts, and sparse top-2 MoE bias removal (add `--fifteen-seeds` for 15-seed checks) |
-| `source` | Tables 8 & 11, Fig. 8, Appendix D.1: frozen attention, separate second-stage attention, orthogonal placebo perturbation, additive whole-summary removal, additive context-free whole-summary removal, and unfrozen RoBERTa text encoder |
-| `fourpath` | Tables 2–3 & 10–14, Fig. 9: $K = 4$ bias pathways (router, experts, first-stage cross-modal attention, view fusion) |
-| `fourpath_unfrozen` | Tables 2–3 & 10–13, Fig. 9: $K = 4$ bias pathways with `--unfreeze-text-encoder` on MELD-F and IEMOCAP S5 |
-| `sixpath` | Tables 3 & 10–14, Fig. 9: $K = 6$ bias pathways on MELD-F (router, experts, first-stage text only, first-stage audio/video, view fusion, branch gates) |
-| `new_corpora` | Tables 8 & 11, Fig. 8, Appendix D.2: DailyDialog and EmoryNLP two-pathway bias removal set in advance |
-| `dialogue_acts` | Tables 11 & 15, Appendix D.4: DailyDialog four-class dialogue-act prediction with a dense four-layer Transformer |
-| `pubmed_rct` | Tables 4 & 19: PubMed RCT 20k five-class sentence roles with four independently removable residual context routes (15 vs. 20 runs) |
-| `conll2003` | Tables 4 & 19: CoNLL-2003 named entity recognition with eight residual routes and entity-level F1 (20 vs. 45 runs on test scores) |
-| `rq3` | Tables 5 & 7, Fig. 7, Appendix C.2–C.3: head controls (`plain_moe`, `plain_moe_sup`, `dense_single`, `dense_two_path`), component ablations, expert count sweep ($N \in \{4, 8, 16, 32\}$), single-stream backbones, 6 conditioning alternatives, MELD-C learning-rate grid, M3ED AffectDenseFace |
+| `rq1` | Tables 1, 8 & 9: dynamic/additive placements, sparse top-2 MoE, context-free experts, `--sg-balance`, speaker permutation, normalization policies, frozen attention, one-pass baseline |
+| `rq2` | Tables 10–11, Figs. 3–5: dynamic `joint` intact (`T11`), fixed-weight bias & whole-summary ablations, retrained counterparts, and sparse top-2 MoE bias removal (add `--fifteen-seeds` for 15-seed checks) |
+| `source` | Tables 10 & 15, Fig. 6, Appendix D.1: frozen attention, separate second-stage attention, orthogonal placebo perturbation (`1x`, `0.5x`, `2x`), additive whole-summary removal, additive context-free whole-summary removal, and unfrozen RoBERTa text encoder |
+| `saturation` | Appendix A.4: pathway dropout during training (`--pathway-dropout 0.25`) and `50% / 150%` retraining epoch budgets (`--epoch-scale`) |
+| `fourpath` | Tables 2–3, 12 & 15–19, Fig. 7: $K = 4$ bias pathways (router, experts, first-stage cross-modal attention, view fusion) |
+| `fourpath_unfrozen` | Tables 2–3, 12–13 & 15–18: $K = 4$ bias pathways with `--unfreeze-text-encoder` and `--text-encoder-top-layers 1/2/4/8` on MELD-F and IEMOCAP S5 |
+| `sixpath` | Tables 3, 12 & 15–19, Fig. 7: $K = 6$ bias pathways on MELD-F (router, experts, first-stage text only, first-stage audio/video, view fusion, branch gates) |
+| `new_corpora` | Tables 10 & 15, Fig. 6, Appendix D.2: DailyDialog and EmoryNLP two-pathway bias removal set in advance |
+| `dialogue_acts` | Tables 4, 15 & 20, Appendix D.4: DailyDialog four-class dialogue-act prediction with a dense four-layer Transformer |
+| `pubmed_rct` | Tables 4, 14–15 & 20: PubMed RCT 20k five-class sentence roles with four independently removable residual context routes (`15` vs. `20` runs) |
+| `pubmed_skip` | Tables 4, 14–15: PubMed RCT 20k skip-connection removals (`K=4`, passes structural check) |
+| `pubmed_heads` | Tables 4, 14–15: PubMed RCT 20k attention-head removals (`K=4`, rejected by structural check for dropped head matrices) |
+| `pubmed_roberta` | Table 4 & Appendix D.5: unmodified RoBERTa-Large (top 2 layers trainable) with neighboring-sentence input masking (`K=4`, `15` vs. `20` runs) |
+| `pubmed_qwen` | Table 4 & Appendix D.4: unmodified decoder-only Qwen2.5-1.5B (top 2 layers trainable) cutting preceding-sentence attention in four 7-layer groups (`L1-7`..`L22-28`, `20` vs. `25` runs) |
+| `conll2003` | Tables 4, 14–15 & 20: CoNLL-2003 named entity recognition with eight residual routes and entity-level F1 (`20` vs. `45` runs on test scores, `25` vs. `45` on validation) |
+| `rq3` | Tables 7 & 9, Appendix C.2–C.3: head controls (`plain_moe`, `plain_moe_sup`, `dense_single`, `dense_two_path`), component ablations, expert count sweep ($N \in \{4, 8, 16, 32\}$), single-stream backbones, 6 conditioning alternatives, MELD-C learning-rate grid, M3ED AffectDenseFace |
 | `sessions` | Appendix C.1: 5-fold IEMOCAP held-out session rotation (Sessions 1–5) |
 
 Examples:
@@ -253,10 +263,15 @@ Examples:
 python scripts/run_experiments.py --suite rq1 --dataset MELD --meld-split MELD-F --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite rq2 --dataset IEMOCAP --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite source --dataset MELD --meld-split MELD-F --feature-set wavlm_clip --dry-run
+python scripts/run_experiments.py --suite saturation --dataset MELD --meld-split MELD-F --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite fourpath --dataset IEMOCAP --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite sixpath --dataset MELD --meld-split MELD-F --feature-set wavlm_clip --dry-run
 python scripts/run_experiments.py --suite new_corpora --dry-run
-python scripts/run_experiments.py --suite pubmed_rct --protocol valid --evaluate-test
+python scripts/run_experiments.py --suite pubmed_rct --protocol valid --adaptive-band --evaluate-test
+python scripts/run_experiments.py --suite pubmed_skip --dry-run
+python scripts/run_experiments.py --suite pubmed_heads --dry-run
+python scripts/run_experiments.py --suite pubmed_roberta --manifest-json data/pubmed_rct20k_abstracts.json --dry-run
+python scripts/run_experiments.py --suite pubmed_qwen --manifest-json data/pubmed_rct20k_abstracts.json --dry-run
 python scripts/run_experiments.py --suite conll2003 --protocol valid --evaluate-test
 python scripts/run_experiments.py --suite fourpath --dataset IEMOCAP --context-free-experts --dry-run
 python scripts/run_experiments.py --suite fourpath_unfrozen --dataset MELD --text-encoder-top-layers 4 --dry-run

@@ -305,27 +305,31 @@ def cmd_structural_check(args):
     backbone = ds_cfg.get('default_backbone', 'multimodal_9branch') if args.backbone == 'auto' else args.backbone
 
     if backbone == 'dialogue_act_transformer':
-        residual_routes = args.dataset in ('PubMedRCT', 'CoNLL2003')
+        default_kind = 'residual' if args.dataset in ('PubMedRCT', 'CoNLL2003') else 'bias'
+        pathway_kind = default_kind if args.removal_kind is None else args.removal_kind
+        if pathway_kind not in ('bias', 'residual', 'skip', 'head'):
+            raise ValueError(f'DialogueActTransformer supports bias, residual, skip, or head removal (got {pathway_kind!r})')
         n_layers = ds_cfg.get('n_layers', 4)
-        layers = range(1, n_layers + 1)
-        expected_kind = 'residual' if residual_routes else 'bias'
-        if args.removal_kind not in (None, expected_kind):
-            raise ValueError(f'This Transformer supports {expected_kind} removal')
+        n_heads = ds_cfg.get('n_heads', defaults['n_heads'])
+        k_items = range(1, (n_heads if pathway_kind == 'head' else n_layers) + 1)
 
         def build_act(removed):
             return DialogueActTransformer(
-                dims['text'], defaults['single_stream_hidden_dim'], ds_cfg.get('n_heads', defaults['n_heads']),
+                dims['text'], defaults['single_stream_hidden_dim'], n_heads,
                 ds_cfg['n_classes'], ds_cfg['n_speakers'], ds_cfg.get('dropout', defaults['dropout']),
-                ['zero' if i in removed else 'phi' for i in layers], residual_routes=residual_routes,
+                ['zero' if i in removed else 'phi' for i in k_items],
                 ffn_width=ds_cfg.get('ffn_width'),
+                pathway_kind=pathway_kind,
+                n_layers=n_layers,
             )
 
-        removals = {f'layer_{i}': build_act({i}) for i in layers}
-        removals['all'] = build_act(set(layers))
-        return inspect_structural_check(build_act(set()), retrained_models=removals, removal_kind=expected_kind)
+        prefix = 'head' if pathway_kind == 'head' else 'layer'
+        removals = {f'{prefix}_{i}': build_act({i}) for i in k_items}
+        removals['all'] = build_act(set(k_items))
+        return inspect_structural_check(build_act(set()), retrained_models=removals, removal_kind=pathway_kind)
 
-    if args.removal_kind == 'residual':
-        raise ValueError('Residual route removal is defined for the PubMed and CoNLL Transformers')
+    if args.removal_kind in ('residual', 'skip', 'head'):
+        raise ValueError(f'{args.removal_kind!r} removal is defined for the plain Transformer (DialogueActTransformer)')
     removal_kind = args.removal_kind or 'bias'
     def _build(**overrides):
         placement = overrides.get('placement', args.placement)
@@ -998,7 +1002,7 @@ def parse_args():
     p_str.add_argument('--expert-cond', default='dynamic')
     p_str.add_argument('--top-k', type=int, default=0)
     p_str.add_argument('--separate-stage2', action='store_true')
-    p_str.add_argument('--removal-kind', choices=['bias', 'whole', 'residual'])
+    p_str.add_argument('--removal-kind', choices=['bias', 'whole', 'residual', 'skip', 'head'])
     p_str.add_argument('--k-paths', type=int, default=2, choices=[2, 4, 6])
 
     p_vf = sub.add_parser('val-frozen-protocol')

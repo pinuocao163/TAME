@@ -36,9 +36,9 @@ Original per-dialogue prediction pickles (`*_dialogues.pk`) and raw per-dialogue
 
 ## Provenance Notes
 
-### 1. Relative-difference schema in `table10_kpath_summary.json` (Table 12)
+### 1. Independent intact scores and relative-difference schema in `table10_kpath_summary.json` (Table 12)
 
-Table 12 of the paper reports pathway removal costs **relative to each model's intact W-F1** ($\mathrm{Rel}(k) = J - F_k$, $\mathrm{Nec}(k) = J - T_k$, $\mathrm{Rel}(S_{\mathrm{all}})$, $\mathrm{Nec}(S_{\mathrm{all}})$) rather than absolute intact scores $J$ for the $K\in\{4,6\}$ and unfrozen $K=4$ architectures. Accordingly, `table10_kpath_summary.json` stores `Rel_singles`, `Nec_singles`, `Rel_all`, and `Nec_all` directly (`"score_type": "relative_to_intact"`). An earlier revision of this JSON anchored reconstructed `F_singles`/`T_singles` to the $K=2$ baseline $J$ (`67.11` on MELD-F, `74.09` on IEMOCAP S5, `58.00` on M3ED), which made distinct architectures and unfrozen-encoder models appear to share identical absolute $J$; that synthetic anchoring has been removed. All evaluation helpers (`extract_kpath_differences`, `evaluate_kpath_calibration`, `evaluate.py`, and `replay_baselines.py`) support both this direct relative-difference schema and absolute `(J, F_singles, T_singles, F_all, T_all)` outputs from fresh runs.
+Table 12 of the paper reports each $K\in\{4,6\}$ model's independent intact W-F1 (`J_intact`: `67.42` MELD-F $K=4$, `74.45` S5 $K=4$, `58.48` M3ED $K=4$, `67.68` MELD-F $K=6$, `71.64` S5 1-utt., `67.82` MELD-F unfrozen $K=4$, `74.91` S5 unfrozen $K=4$) together with the pathway removal costs relative to that model (`Rel_singles`, `Nec_singles`, `Rel_all`, `Nec_all`). Accordingly, `table10_kpath_summary.json` stores each model's distinct `J_intact` alongside its direct relative costs (`"score_type": "relative_to_intact"`), eliminating the earlier revision's placeholder anchoring to the $K=2$ baseline (`67.11`/`74.09`). All evaluation helpers (`extract_kpath_differences`, `evaluate_kpath_calibration`, `evaluate.py`, and `replay_baselines.py`) support both this direct relative-difference schema and absolute `(J, F_singles, T_singles, F_all, T_all)` outputs from fresh runs.
 
 ### 2. MELD-F additive experts provenance (Tables 8, 10, and 15)
 

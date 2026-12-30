@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRAIN_SCRIPT = str(REPO_ROOT / 'scripts' / 'train.py')
+PRETRAINED_PUBMED_SCRIPT = str(REPO_ROOT / 'scripts' / 'train_pretrained_pubmed.py')
 DEFAULT_CONFIG = str(REPO_ROOT / 'configs' / 'datasets.json')
 
 
@@ -240,7 +241,7 @@ def suite_source(args, seeds):
                 '--router-summary', r_sum, '--expert-summary', e_sum,
             ]))
 
-        # 3. Placebo perturbation of h with norm ||h_phi - h_0|| (Appendix D.1)
+        # 3. Placebo perturbation of h at 1x, 0.5x, and 2x ||h_phi - h_0|| (Table 10 & Appendix A.4/D.1)
         placebo_base = f'source_placebo_{args.dataset}_T11_s{seed}'
         rq2_ckpt = os.path.join(args.output_dir, f'{placebo_base}.pt')
         cmds.append(build_base_cmd(args, seed, placebo_base, [
@@ -255,6 +256,15 @@ def suite_source(args, seeds):
             ]))
             cmds.append(build_base_cmd(args, seed, f'source_placebo_{args.dataset}_T_{dest}_s{seed}', common + [
                 '--router-summary', router, '--expert-summary', experts,
+            ]))
+        for scale_tag, scale in (('half', '0.5'), ('2x', '2.0')):
+            common = ['--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both', '--placebo-scale', scale]
+            cmds.append(build_base_cmd(args, seed, f'source_placebo_{scale_tag}_{args.dataset}_F_both_s{seed}', common + [
+                '--load-ckpt', rq2_ckpt, '--eval-only',
+                '--eval-router-summary', 'placebo', '--eval-expert-summary', 'placebo',
+            ]))
+            cmds.append(build_base_cmd(args, seed, f'source_placebo_{scale_tag}_{args.dataset}_T_both_s{seed}', common + [
+                '--router-summary', 'placebo', '--expert-summary', 'placebo',
             ]))
 
         # 4. Whole-summary removal with additive experts (equal size, Tables 7, 9, 11)
@@ -315,6 +325,63 @@ def suite_source(args, seeds):
     return cmds
 
 
+def suite_saturation(args, seeds):
+    """Appendix A.4 saturation interventions: pathway dropout during training and 50%/150% retraining budgets."""
+    cmds = []
+    for seed in seeds:
+        base_common = ['--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both']
+        # 1. Pathway dropout during training (Appendix A.4: shrinks recovery to 0.03-0.09)
+        pd_base = f'sat_pathdrop_{args.dataset}_T11_s{seed}'
+        pd_ckpt = os.path.join(args.output_dir, f'{pd_base}.pt')
+        cmds.append(build_base_cmd(args, seed, pd_base, base_common + ['--pathway-dropout', '0.25', '--save-ckpt']))
+        for label, r_sum, e_sum in (('F01', 'zero', 'phi'), ('F10', 'phi', 'zero'), ('F00', 'zero', 'zero')):
+            cmds.append(build_base_cmd(args, seed, f'sat_pathdrop_{args.dataset}_{label}_s{seed}', base_common + [
+                '--load-ckpt', pd_ckpt, '--eval-only', '--eval-router-summary', r_sum, '--eval-expert-summary', e_sum,
+            ]))
+        for label, r_sum, e_sum in (('T01', 'zero', 'phi'), ('T10', 'phi', 'zero'), ('T00', 'zero', 'zero')):
+            cmds.append(build_base_cmd(args, seed, f'sat_pathdrop_{args.dataset}_{label}_s{seed}', base_common + [
+                '--pathway-dropout', '0.25', '--router-summary', r_sum, '--expert-summary', e_sum,
+            ]))
+        # 2. Retraining budget 50% and 150% of epochs (Appendix A.4)
+        for pct, scale in (('50pct', '0.5'), ('150pct', '1.5')):
+            for label, r_sum, e_sum in (('T01', 'zero', 'phi'), ('T10', 'phi', 'zero'), ('T00', 'zero', 'zero')):
+                cmds.append(build_base_cmd(args, seed, f'sat_budget_{pct}_{args.dataset}_{label}_s{seed}', base_common + [
+                    '--epoch-scale', scale, '--router-summary', r_sum, '--expert-summary', e_sum,
+                ]))
+    return cmds
+
+
+def suite_pretrained_pubmed(args, seeds, mode):
+    """Table 4 & Appendix D.4-D.5: unmodified RoBERTa-Large input masking and Qwen2.5-1.5B layer-group masking."""
+    manifest = args.manifest_json or os.path.join(args.data_dir, 'pubmed_rct20k_abstracts.json')
+    pathways = ('prev_2', 'prev_1', 'next_1', 'next_2') if mode == 'roberta-input-mask' else ('L1-7', 'L8-14', 'L15-21', 'L22-28')
+    tag_prefix = 'pubmed_roberta' if mode == 'roberta-input-mask' else 'pubmed_qwen'
+    cmds = []
+    for seed in seeds:
+        base_tag = f'{tag_prefix}_intact_s{seed}'
+        ckpt = os.path.join(args.output_dir, f'{base_tag}.pt')
+        common = [
+            sys.executable, PRETRAINED_PUBMED_SCRIPT,
+            '--mode', mode, '--manifest-json', manifest,
+            '--output-dir', args.output_dir, '--seed', str(seed), '--save-dialogues',
+        ]
+        if args.no_cuda:
+            common.append('--no-cuda')
+        if args.eval_valid:
+            common.append('--eval-valid')
+        cmds.append(common + ['--run-name', base_tag, '--save-ckpt'])
+        for key in (*pathways, 'all'):
+            rem = list(pathways) if key == 'all' else [key]
+            cmds.append(common + [
+                '--run-name', f'{tag_prefix}_F_{key}_s{seed}',
+                '--load-ckpt', ckpt, '--eval-only', '--eval-removed', *rem,
+            ])
+            cmds.append(common + [
+                '--run-name', f'{tag_prefix}_T_{key}_s{seed}', '--removed', *rem,
+            ])
+    return cmds
+
+
 def protocol_name(args):
     name = f'{args.suite}_{args.dataset}_{args.protocol}_protocol'
     if args.text_encoder_top_layers is not None:
@@ -337,10 +404,14 @@ def multi_path_commands(args, seeds, suite):
         'first_stage': 'stage1-summary',
         'view_fusion': 'fusion-summary',
     }
-    dense_suite = suite in ('dialogue_acts', 'pubmed_rct', 'conll2003')
+    dense_suite = suite in ('dialogue_acts', 'pubmed_rct', 'pubmed_skip', 'pubmed_heads', 'conll2003')
     if dense_suite:
-        n_layers = args.dataset_configs[args.dataset].get('n_layers', 4)
-        pathway_flags = {f'layer_{i}': None for i in range(1, n_layers + 1)}
+        if suite == 'pubmed_heads':
+            n_items = args.dataset_configs[args.dataset].get('n_heads', 4)
+            pathway_flags = {f'head_{i}': None for i in range(1, n_items + 1)}
+        else:
+            n_layers = args.dataset_configs[args.dataset].get('n_layers', 4)
+            pathway_flags = {f'layer_{i}': None for i in range(1, n_layers + 1)}
     elif suite == 'rq2':
         pathway_flags = {key: pathway_flags[key] for key in ('router', 'experts')}
     elif suite == 'sixpath':
@@ -356,7 +427,9 @@ def multi_path_commands(args, seeds, suite):
         '--placement', 'joint', '--expert-cond', 'dynamic', '--bias-mode', 'both',
     ]
     if dense_suite:
-        common = ['--backbone', 'dialogue_act_transformer']
+        kind_map = {'dialogue_acts': 'bias', 'pubmed_rct': 'residual', 'pubmed_skip': 'skip',
+                    'pubmed_heads': 'head', 'conll2003': 'residual'}
+        common = ['--backbone', 'dialogue_act_transformer', '--pathway-kind', kind_map[suite]]
     elif suite != 'rq2':
         common.extend(['--stage1-bias', '--fusion-bias-mode', 'phi'])
     if suite == 'sixpath':
@@ -432,13 +505,21 @@ def multi_path_commands(args, seeds, suite):
 
 def run_calibrated_suite(args, seeds, defaults):
     from evaluate import cmd_structural_check
-    from src.metrics import check_calibration_protocol, search_ranked_design, select_removal_set
+    from src.metrics import (
+        check_calibration_protocol,
+        evaluate_gray_zone_decision,
+        load_arm_records,
+        paired_contrast_bootstrap_ci,
+        search_ranked_design,
+        select_removal_set,
+    )
 
     pathways, intact, fixed, retrained, _, arm = multi_path_commands(args, seeds, args.suite)
+    removal_kind_map = {'pubmed_rct': 'residual', 'conll2003': 'residual', 'pubmed_skip': 'skip', 'pubmed_heads': 'head'}
     structural = cmd_structural_check(SimpleNamespace(
         config=args.config, dataset=args.dataset, feature_set=args.feature_set, backbone='auto',
         variant='tamed', placement='joint', expert_cond='dynamic', top_k=0,
-        separate_stage2=False, removal_kind='residual' if args.suite in ('pubmed_rct', 'conll2003') else 'bias',
+        separate_stage2=False, removal_kind=removal_kind_map.get(args.suite, 'bias'),
         k_paths=len(pathways),
     ))
 
@@ -486,13 +567,56 @@ def run_calibrated_suite(args, seeds, defaults):
         plan = None
         trained.update({key: run_scores(retrained[key], decision_split) for key in pathways})
     else:
+        gray_zone_info = None
+        if getattr(args, 'gray_zone_seeds', False) and structural['structural_pass'] and rec_all is not None:
+            ref_gap = abs(rec_probe - args.probe_first_offset) if args.probe_first_offset is not None else None
+            gray_zone_info = evaluate_gray_zone_decision(abs(rec_probe - rec_all), reference_gap=ref_gap)
+            if gray_zone_info['action'] == 'upgrade_15s' and len(seeds) < 15:
+                extra_seeds = [s for s in range(42, 57) if s not in seeds][: 15 - len(seeds)]
+                _, intact_15, fixed_15, retrained_15, _, _ = multi_path_commands(args, extra_seeds, args.suite)
+                base_extra = run_scores(intact_15, decision_split)
+                fixed_probe_extra = run_scores(fixed_15[probe], decision_split)
+                fixed_all_extra = run_scores(fixed_15['all'], decision_split)
+                tr_probe_extra = run_scores(retrained_15[probe], decision_split)
+                tr_all_extra = run_scores(retrained_15['all'], decision_split)
+                n0, n1 = len(seeds), len(extra_seeds)
+                rec_probe = (n0 * rec_probe + n1 * (tr_probe_extra - fixed_probe_extra)) / (n0 + n1)
+                rec_all = (n0 * rec_all + n1 * (tr_all_extra - fixed_all_extra)) / (n0 + n1)
+                gray_zone_info['upgraded_seeds'] = extra_seeds
+                gray_zone_info['probe_gap_15s'] = abs(rec_probe - rec_all)
+        pathway_se = None
+        if getattr(args, 'adaptive_band', False) and structural['structural_pass'] and rec_all is not None:
+            # Compute paired bootstrap SE s_hat_k of calibrated cost Rel(k) - Rec(S_all) = J - F_k - (T_all - F_all)
+            def _dlg_paths(cmds):
+                suffix = '_valid_dialogues.pk' if decision_split == 'valid' else '_dialogues.pk'
+                return [str(Path(args.output_dir) / f"{c[c.index('--run-name') + 1]}{suffix}") for c in cmds]
+            try:
+                arms_common = {
+                    'J': load_arm_records(_dlg_paths(intact)),
+                    'F_all': load_arm_records(_dlg_paths(fixed['all'])),
+                    'T_all': load_arm_records(_dlg_paths(retrained['all'])),
+                }
+                pathway_se = {}
+                for key in pathways:
+                    if key == probe:
+                        continue
+                    arms_k = {**arms_common, 'F_k': load_arm_records(_dlg_paths(fixed[key]))}
+                    ci_k = paired_contrast_bootstrap_ci(
+                        arms_k, {'J': 1.0, 'F_k': -1.0, 'T_all': -1.0, 'F_all': 1.0}, n_draws=2000, alpha=0.05, seed=42
+                    )
+                    pathway_se[key] = (ci_k['ci_high'] - ci_k['ci_low']) / (2.0 * 1.959964)
+            except FileNotFoundError:
+                pathway_se = None
         plan = check_calibration_protocol(
             rel, rec_all, rec_probe=rec_probe, n_seeds=len(seeds),
             keeps_param_count=structural['keeps_param_count'],
             shared_upstream_source=structural['shared_upstream_source'],
             probe_threshold=defaults['probe_threshold'], borderline_band=band,
             reference_offset=args.probe_first_offset, use_prior_as_offset=prior_only,
+            pathway_se=pathway_se,
         )
+        if gray_zone_info is not None:
+            plan['gray_zone_check'] = gray_zone_info
         for key in plan['retrain_individually']:
             if key not in trained:
                 trained[key] = run_scores(retrained[key], decision_split)
@@ -812,8 +936,9 @@ def parse_args():
         '--suite',
         required=True,
         choices=[
-            'rq1', 'rq2', 'source', 'fourpath', 'fourpath_unfrozen',
-            'sixpath', 'new_corpora', 'dialogue_acts', 'pubmed_rct', 'conll2003', 'rq3', 'sessions', 'all',
+            'rq1', 'rq2', 'source', 'saturation', 'fourpath', 'fourpath_unfrozen',
+            'sixpath', 'new_corpora', 'dialogue_acts', 'pubmed_rct', 'pubmed_skip',
+            'pubmed_heads', 'pubmed_roberta', 'pubmed_qwen', 'conll2003', 'rq3', 'sessions', 'all',
         ],
     )
     parser.add_argument('--dataset', default='IEMOCAP', choices=['IEMOCAP', 'MELD', 'M3ED', 'DailyDialog', 'DailyDialogActs', 'EmoryNLP', 'PubMedRCT', 'CoNLL2003'])
@@ -821,6 +946,7 @@ def parse_args():
     parser.add_argument('--feature-set', default='auto', choices=['auto', 'wavlm_clip', 'sdt', 'cached', 'affectdenseface', 'roberta'])
     parser.add_argument('--session-cond', default='dynamic', choices=['dynamic', 'additive'])
     parser.add_argument('--data-dir', default='data')
+    parser.add_argument('--manifest-json', default=None, help='PubMed RCT abstracts manifest for pubmed_roberta / pubmed_qwen (Table 4)')
     parser.add_argument('--output-dir', default='results')
     parser.add_argument('--config', default=DEFAULT_CONFIG)
     parser.add_argument('--data-path-template', help='Pickle path with {dataset}, {feature_set}, {meld_split}, {session}, {seed}')
@@ -835,17 +961,21 @@ def parse_args():
                         help='Use validation for design selection, or test for the retrospective comparison')
     parser.add_argument('--protocol-strategy', choices=('full', 'full-retrain', 'prior-offset', 'drop-lowest-ranked', 'stepwise-design'),
                         default='full', help='Choose a calibration or design-search strategy')
+    parser.add_argument('--adaptive-band', action='store_true',
+                        help='Use Algorithm 1 noise-aware borderline band w_k = max(0.05, s_hat_k) (Table 5)')
+    parser.add_argument('--gray-zone-seeds', action='store_true',
+                        help='Upgrade intact/probe/control to 15 seeds when gap falls in (0.05, 0.11] (Table 5 & App. D.5)')
     parser.add_argument('--tolerance', type=float, help='Override the protocol tolerance and center the band on it')
     parser.add_argument('--eval-valid', action='store_true', help='Record validation scores alongside test scores in the full matrix')
     parser.add_argument('--evaluate-test', action='store_true', help='Score the final validation-selected design on the test split')
     prior = parser.add_mutually_exclusive_group()
     prior.add_argument('--probe-first-offset', type=float, help='Override the known offset for the same corpus and removal')
     prior.add_argument('--no-corpus-prior', action='store_true', help='Run the probe and control without a prior offset')
-    parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 18')
-    parser.add_argument('--resampling-probe', help='Run the extra Table 20 seeds for this probe and the all-off control')
+    parser.add_argument('--joint-pairs', action='store_true', help='Add the fixed-weight and retrained joint removals of Table 19')
+    parser.add_argument('--resampling-probe', help='Run the extra Table 5 / Appendix D.5 seeds for this probe and the all-off control')
     parser.add_argument('--context-free-experts', action='store_true', help='Run the S5 one-utterance expert setting')
     parser.add_argument('--extra-probes', type=int, choices=(1, 2, 3), default=0,
-                        help='Test the closest calibrated labels outside the final design (Table 5)')
+                        help='Test the closest calibrated labels outside the final design (Table 21)')
     parser.add_argument('--text-encoder-top-layers', type=int, choices=(1, 2, 4, 8),
                         help='Train only this many top RoBERTa blocks in fourpath_unfrozen')
     args = parser.parse_args()
@@ -876,7 +1006,7 @@ def main():
     args = parse_args()
     if args.suite == 'dialogue_acts':
         args.dataset = 'DailyDialogActs'
-    if args.suite == 'pubmed_rct':
+    if args.suite in ('pubmed_rct', 'pubmed_skip', 'pubmed_heads', 'pubmed_roberta', 'pubmed_qwen'):
         args.dataset = 'PubMedRCT'
     if args.suite == 'conll2003':
         args.dataset = 'CoNLL2003'
@@ -894,10 +1024,13 @@ def main():
         'rq1': suite_rq1,
         'rq2': suite_rq2,
         'source': suite_source,
+        'saturation': suite_saturation,
         **{
             name: (lambda args, seeds, suite=name: multi_path_commands(args, seeds, suite)[4])
-            for name in ('fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts', 'pubmed_rct', 'conll2003')
+            for name in ('fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts', 'pubmed_rct', 'pubmed_skip', 'pubmed_heads', 'conll2003')
         },
+        'pubmed_roberta': lambda args, seeds: suite_pretrained_pubmed(args, seeds, 'roberta-input-mask'),
+        'pubmed_qwen': lambda args, seeds: suite_pretrained_pubmed(args, seeds, 'qwen-layer-groups'),
         'new_corpora': suite_new_corpora,
         'rq3': suite_rq3,
         'sessions': suite_sessions,
@@ -905,18 +1038,22 @@ def main():
     english = args.dataset in ('IEMOCAP', 'MELD')
     multimodal = english or args.dataset == 'M3ED'
     supported = {
-        'rq1': multimodal, 'rq2': multimodal, 'source': english,
+        'rq1': multimodal, 'rq2': multimodal, 'source': english, 'saturation': english,
         'fourpath': multimodal, 'fourpath_unfrozen': english,
         'sixpath': args.dataset == 'MELD', 'new_corpora': True,
         'dialogue_acts': args.dataset == 'DailyDialogActs',
         'pubmed_rct': args.dataset == 'PubMedRCT',
+        'pubmed_skip': args.dataset == 'PubMedRCT',
+        'pubmed_heads': args.dataset == 'PubMedRCT',
+        'pubmed_roberta': args.dataset == 'PubMedRCT',
+        'pubmed_qwen': args.dataset == 'PubMedRCT',
         'conll2003': args.dataset == 'CoNLL2003',
         'rq3': multimodal, 'sessions': True,
     }
     if args.suite != 'all' and not supported[args.suite]:
         raise ValueError(f'The paper does not run {args.suite} on {args.dataset}')
     if args.protocol:
-        if args.suite not in ('rq2', 'fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts', 'pubmed_rct', 'conll2003'):
+        if args.suite not in ('rq2', 'fourpath', 'fourpath_unfrozen', 'sixpath', 'dialogue_acts', 'pubmed_rct', 'pubmed_skip', 'pubmed_heads', 'conll2003'):
             raise ValueError('--protocol requires a pathway-removal suite')
         if args.probe_first_offset is None and not args.no_corpus_prior and args.suite != 'rq2':
             args.probe_first_offset = cfg['defaults'].get('bias_probe_priors', {}).get(args.dataset)

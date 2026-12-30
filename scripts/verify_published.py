@@ -12,11 +12,13 @@ training runs on the corpora.
 import argparse
 import json
 import pickle
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 import numpy as np
+import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -29,9 +31,13 @@ from scripts.evaluate import (
     cmd_structural_check,
     export_confusion_matrices,
 )
+from scripts.train_pretrained_pubmed import build_qwen_cut_causal_mask, format_roberta_window
 from src.metrics import (
+    additive_gradient_implied_all,
+    check_calibration_protocol,
     crossed_bootstrap_ci,
     evaluate_band_sensitivity,
+    evaluate_gray_zone_decision,
     evaluate_kpath_calibration,
     evaluate_protocol_uncertainty,
     evaluate_ranking_pairs,
@@ -41,6 +47,7 @@ from src.metrics import (
     paired_dialogue_bootstrap_ci,
     tost_equivalence_test,
 )
+from src.models import DialogueActTransformer, TAMEDModel
 
 RES = REPO_ROOT / 'results'
 
@@ -61,15 +68,17 @@ def check_kpath_schema_and_provenance():
     rq2 = _load('table7_rq2_summary.json')
     placements = _load('table1_table6_placements.json')
 
-    # 1. No synthetic identical J in table10_kpath_summary.json; all entries store direct Table 12 Rel/Nec.
+    # 1. Verify all 7 K>=4 settings have distinct independent J_intact matching Table 12 and direct Rel/Nec.
     assert len(kpath) == 7, f'Expected 7 K>=4 settings, got {len(kpath)}'
+    j_intacts = [cfg['J_intact'] for cfg in kpath.values()]
+    assert len(set(j_intacts)) == 7, f'Expected 7 distinct J_intact values, got {j_intacts}'
     for name, cfg in kpath.items():
         assert cfg.get('score_type') == 'relative_to_intact', f'{name}: missing score_type=relative_to_intact'
         for forbidden in ('J', 'F_singles', 'T_singles', 'F_all', 'T_all'):
             assert forbidden not in cfg, f'{name}: unexpected anchored absolute field {forbidden}'
         rel_s, nec_s, rec_s, rel_all, nec_all, rec_all = extract_kpath_differences(cfg)
-        # Verify dual-schema equivalence with arbitrary distinct per-model intact anchors.
-        anchor = 70.0 + 0.37 * len(name)
+        # Verify dual-schema equivalence using each model's true independent J_intact.
+        anchor = float(cfg['J_intact'])
         abs_cfg = {
             **cfg,
             'J': anchor,
@@ -263,6 +272,12 @@ def check_live_structural_graphs():
         ('PubMed RCT residual K=4 (pass)', dict(dataset='PubMedRCT', feature_set='auto',
          backbone='dialogue_act_transformer', placement='joint', expert_cond='dynamic', variant='tamed',
          top_k=0, separate_stage2=False, k_paths=4, removal_kind='residual'), True),
+        ('PubMed RCT skip connections K=4 (pass)', dict(dataset='PubMedRCT', feature_set='auto',
+         backbone='dialogue_act_transformer', placement='joint', expert_cond='dynamic', variant='tamed',
+         top_k=0, separate_stage2=False, k_paths=4, removal_kind='skip'), True),
+        ('PubMed RCT attention heads K=4 (fail: parameters)', dict(dataset='PubMedRCT', feature_set='auto',
+         backbone='dialogue_act_transformer', placement='joint', expert_cond='dynamic', variant='tamed',
+         top_k=0, separate_stage2=False, k_paths=4, removal_kind='head'), False),
         ('CoNLL-2003 residual K=8 (pass)', dict(dataset='CoNLL2003', feature_set='auto',
          backbone='dialogue_act_transformer', placement='joint', expert_cond='dynamic', variant='tamed',
          top_k=0, separate_stage2=False, k_paths=8, removal_kind='residual'), True),
@@ -346,18 +361,123 @@ def check_synthetic_bootstrap_pipeline():
     }
 
 
+def check_paper_extensions_and_models():
+    """Verify paper extensions added in final main.pdf:
+      - Table 4 Qwen2.5-1.5B & RoBERTa-Large summary + mask builders
+      - Table 16 MELD-F & M3ED 15-seed 90% CIs
+      - Appendix A.4 training cross-entropy additive-gradient identity, placebo_scale, pathway_dropout
+      - Algorithm 1 adaptive band w_k = max(0.05, s_hat_k) and Step 4 gray-zone 5->15s helper
+      - Live forward/ablation passes on DialogueActTransformer (skip & head) and TAMEDModel (placebo & dropout)
+    """
+    designs = _load('table12_table18_designs.json')
+    checks = designs['table23_additional_checks']
+
+    # 1. Table 16: all 6 rows (5s and 15s for MELD-F, S5, M3ED) in both crossed and seed-only scopes
+    for scope_key in ('k4_corrected_cost_error_90ci_5seeds', 'k4_corrected_cost_error_90ci_seed_only'):
+        block = checks[scope_key]
+        for model_key in ('MELD-F', 'S5', 'M3ED', 'S5_15seeds', 'MELD-F_15seeds', 'M3ED_15seeds'):
+            assert model_key in block, f'Missing {model_key} in {scope_key}'
+
+    # 2. Table 4 Qwen2.5-1.5B & Appendix A.4 training cross-entropy additive-gradient identity
+    qwen = checks['decoder_only_qwen25_1_5b_pubmed_rct']
+    assert qwen['model'] == 'Qwen2.5-1.5B' and qwen['probe_gap'] == 0.04
+    assert (qwen['full_runs'], qwen['protocol_runs']) == (25, 20)
+    ce = checks['appendix_a4_training_cross_entropy_k4_nats']
+    assert _approx(ce['MELD-F']['pair_sum'] - 2 * ce['MELD-F']['single_sum'], ce['MELD-F']['implied_all'], 1e-6)
+    assert _approx(ce['S5']['pair_sum'] - 2 * ce['S5']['single_sum'], ce['S5']['implied_all'], 1e-6)
+    ag_test = additive_gradient_implied_all([0.02, 0.02, 0.02, 0.018], [0.02, 0.02, 0.02, 0.02, 0.02, 0.023])
+    assert _approx(ag_test['implied_all'], -0.033, 1e-6)
+
+    # 3. Algorithm 1 adaptive band w_k = max(0.05, s_hat_k) & gray-zone 5->15s decision
+    plan_fixed = check_calibration_protocol(
+        {'r': 0.64, 'e': 0.33, 'f': 0.53, 'v': 0.45}, 0.28, rec_probe=0.30,
+        pathway_se={'r': 0.04, 'e': 0.04, 'f': 0.04, 'v': 0.04},
+    )
+    assert plan_fixed['borderline_pathways'] == ['v']
+    plan_wide = check_calibration_protocol(
+        {'r': 0.64, 'e': 0.33, 'f': 0.53, 'v': 0.45}, 0.28, rec_probe=0.30,
+        pathway_se={'r': 0.04, 'e': 0.12, 'f': 0.04, 'v': 0.04},
+    )
+    assert set(plan_wide['borderline_pathways']) == {'e', 'v'}
+    assert evaluate_gray_zone_decision(0.04)['action'] == 'accept_5s'
+    assert evaluate_gray_zone_decision(0.09)['action'] == 'upgrade_15s'
+    assert evaluate_gray_zone_decision(0.13)['action'] == 'reject_5s'
+
+    # 4. Pretrained PubMed RCT mask builders (RoBERTa-Large input mask & Qwen2.5-1.5B 4D causal cut mask)
+    sents = ['S0', 'S1', 'Target', 'S3', 'S4']
+    left, cur, right = format_roberta_window(sents, 2, removed=('prev_1', 'next_2'))
+    assert left == 'S0 <mask>' and cur == 'Target' and right == 'S3 <mask>'
+    attn_mask = torch.tensor([[1, 1, 1, 1, 1, 0], [1, 1, 1, 1, 0, 0]])
+    cut = build_qwen_cut_causal_mask(attn_mask, [3, 2])
+    assert cut.shape == (2, 1, 6, 6)
+    # Query at token 3 (target sentence) must NOT attend to keys 0,1,2 (preceding sentences), CAN attend to key 3.
+    assert bool((cut[0, 0, 3, :3] < -1e10).all()) and float(cut[0, 0, 3, 3]) == 0.0
+    # Query at token 1 (preceding sentence) still attends causally to keys 0,1.
+    assert float(cut[0, 0, 1, 0]) == 0.0 and float(cut[0, 0, 1, 1]) == 0.0 and float(cut[0, 0, 1, 2]) < -1e10
+
+    # 5. Live PyTorch forward + ablation passes on DialogueActTransformer (skip & head) and TAMEDModel (placebo_scale & pathway_dropout)
+    torch.manual_seed(0)
+    bsz, seq_len = 2, 5
+    textf = torch.randn(seq_len, bsz, 32)
+    visuf = torch.randn(seq_len, bsz, 16)
+    acouf = torch.randn(seq_len, bsz, 16)
+    umask = torch.ones(bsz, seq_len)
+    qmask = torch.zeros(bsz, seq_len, 2)
+    qmask[:, :, 0] = 1.0
+    for kind in ('skip', 'head'):
+        m = DialogueActTransformer(32, 32, 4, 5, 1, 0.1, ('phi',) * 4, pathway_kind=kind, n_layers=4).eval()
+        out0 = m(textf, visuf, acouf, umask, qmask, [seq_len, seq_len])[0]
+        m.set_ablation_override(layer_biases=('zero', 'phi', 'phi', 'phi'))
+        out1 = m(textf, visuf, acouf, umask, qmask, [seq_len, seq_len])[0]
+        m.clear_ablation_override()
+        assert out0.shape == (bsz, seq_len, 5) and not torch.allclose(out0, out1)
+    m_head_retrain = DialogueActTransformer(32, 32, 4, 5, 1, 0.1, ('zero', 'phi', 'phi', 'phi'), pathway_kind='head', n_layers=4).eval()
+    assert m_head_retrain(textf, visuf, acouf, umask, qmask, [seq_len, seq_len])[0].shape == (bsz, seq_len, 5)
+
+    tamed = TAMEDModel(
+        'IEMOCAP', 1.0, 32, 16, 16, 4, 6, 32, 2, 0.1,
+        placement='joint', expert_cond='dynamic', bias_mode='both',
+        placebo_scale=2.0, pathway_dropout=0.25,
+    )
+    tamed.train()
+    out_t = tamed(textf, visuf, acouf, umask, qmask, [seq_len, seq_len])
+    assert out_t[4].shape == (bsz, seq_len, 6)
+
+    # 6. Verify run_experiments.py --dry-run on new suites
+    for extra in (
+        ['--suite', 'saturation', '--dataset', 'MELD'],
+        ['--suite', 'pubmed_skip'],
+        ['--suite', 'pubmed_heads'],
+        ['--suite', 'pubmed_roberta'],
+        ['--suite', 'pubmed_qwen'],
+    ):
+        subprocess.run([sys.executable, str(REPO_ROOT / 'scripts' / 'run_experiments.py'), *extra, '--dry-run'],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    return {
+        'table16_all_6_models_present': True,
+        'table4_qwen25_1_5b_and_masks_ok': True,
+        'appendix_a4_ce_identity_ok': True,
+        'algorithm1_adaptive_band_and_gray_zone_ok': True,
+        'live_forward_skip_head_placebo_dropout_ok': True,
+        'run_experiments_dry_run_new_suites_ok': True,
+    }
+
+
 def main():
     report = {
         '1_provenance_and_schema': check_kpath_schema_and_provenance(),
         '2_published_summary_replays': check_summary_replays(),
         '3_live_pytorch_structural_checks': check_live_structural_graphs(),
         '4_synthetic_bootstrap_pipeline_selftest': check_synthetic_bootstrap_pipeline(),
+        '5_paper_extensions_and_models': check_paper_extensions_and_models(),
         'verification_boundary': {
             'verified_without_gpu': [
-                'All Table 1-4, 8, 10-13, 15, 17-21 & Fig. 3-7 point summaries and decision replays',
+                'All Table 1-5, 8, 10-13, 15-21 & Fig. 3-7 point summaries and decision replays',
                 'Cross-table consistency (Table 12 <-> Table 15, Table 8/10 <-> Table 15 additive provenance)',
-                'Live PyTorch computational-graph structural checks (Table 14)',
-                'End-to-end statistical bootstrap/TOST/resampling code execution (synthetic self-test)',
+                'All 11 live PyTorch computational-graph structural checks covering Table 14 (including skip connections and attention heads)',
+                'Live forward/ablation checks for skip connections, attention heads, placebo scale, pathway dropout, RoBERTa input masks, and Qwen2.5-1.5B layer-group causal masks',
+                'Algorithm 1 adaptive band w_k = max(0.05, s_hat_k), Step 4 gray-zone 5->15s check, and end-to-end bootstrap/TOST/resampling pipeline self-test',
             ],
             'requires_raw_dialogue_predictions_or_reruns': [
                 'Recomputing published dialogue-level bootstrap CIs (Tables 1, 8, 10, 11b, 16)',

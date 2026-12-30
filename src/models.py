@@ -339,6 +339,8 @@ class RelationalMoELayer(nn.Module):
         dense_single_width=1167,
         dense_two_width=518,
         separate_stage2=False,
+        placebo_scale=1.0,
+        pathway_dropout=0.0,
     ):
         super().__init__()
         self.num_experts = num_experts
@@ -347,7 +349,7 @@ class RelationalMoELayer(nn.Module):
         self.variant = variant
         self.is_dense_single = variant == 'dense_single'
         self.is_dense_two = variant == 'dense_two_path'
-        # Both dense FFN controls read x + h (Appendix B.1 Table 4 & Appendix C.3).
+        # Both dense FFN controls read x + h (Appendix B.1 Table 6 & Appendix C.3).
         self.expert_cond = 'additive' if (self.is_dense_single or self.is_dense_two) else expert_cond
         self.bias_mode = bias_mode
         self.zero_diag = zero_diag
@@ -362,6 +364,8 @@ class RelationalMoELayer(nn.Module):
         self.ungrouped = ungrouped
         self.top_k = int(top_k)
         self.separate_stage2 = separate_stage2
+        self.placebo_scale = float(placebo_scale)
+        self.pathway_dropout = float(pathway_dropout)
 
         if router_summary is None:
             self.router_summary = 'drop' if placement in ('input', 'onepass') else 'phi'
@@ -552,7 +556,7 @@ class RelationalMoELayer(nn.Module):
         return ctx, attn_weights
 
     def _compute_placebo_summary(self, h_phi, h_zero):
-        """Perturbation of h_phi with norm ||h_phi - h_zero||_2 orthogonal to (h_phi - h_zero) (Appendix D.1)."""
+        """Perturbation of h_phi with norm placebo_scale * ||h_phi - h_zero||_2 orthogonal to (h_phi - h_zero) (Appendix A.4 & D.1)."""
         diff = h_phi - h_zero
         target_norm = diff.norm(dim=-1, keepdim=True)
         rot = torch.matmul(h_phi, self.placebo_orth.to(device=h_phi.device, dtype=h_phi.dtype))
@@ -560,7 +564,7 @@ class RelationalMoELayer(nn.Module):
         proj = ((rot * diff).sum(dim=-1, keepdim=True) / (diff_sq + 1e-12)) * diff
         orth_dir = rot - proj
         orth_norm = orth_dir.norm(dim=-1, keepdim=True).clamp_min(1e-12)
-        return h_phi + target_norm * (orth_dir / orth_norm)
+        return h_phi + (self.placebo_scale * target_norm) * (orth_dir / orth_norm)
 
     def _select_summary(self, kind, h_phi, h_zero, valid_mask):
         if kind == 'drop':
@@ -613,6 +617,16 @@ class RelationalMoELayer(nn.Module):
         ex = x if expert_x is None else expert_x
         r_kind = self._override_router_summary if self._override_router_summary is not None else self.router_summary
         e_kind = self._override_expert_summary if self._override_expert_summary is not None else self.expert_summary
+        if (
+            self.training
+            and self.pathway_dropout > 0.0
+            and self._override_router_summary is None
+            and self._override_expert_summary is None
+        ):
+            if r_kind == 'phi' and torch.rand((), device=x.device).item() < self.pathway_dropout:
+                r_kind = 'zero'
+            if e_kind == 'phi' and torch.rand((), device=x.device).item() < self.pathway_dropout:
+                e_kind = 'zero'
 
         r_need_phi = r_kind in ('phi', 'mean', 'resample', 'placebo')
         r_need_zero = r_kind in ('zero', 'placebo')
@@ -801,7 +815,7 @@ class RelationalMoELayer(nn.Module):
 
 
 class CrossModalAttention(nn.Module):
-    """Stage-1 multi-head cross-modal attention (Eq. 1) with optional relational bias (K=4, K=6)."""
+    """Stage-1 multi-head cross-modal attention (Eq. 1) with optional relational bias (K=4, K=6) and head ablation."""
 
     def __init__(
         self,
@@ -814,24 +828,31 @@ class CrossModalAttention(nn.Module):
         zero_diag=False,
         fixed_bias=False,
         permute_speakers=False,
+        active_heads=None,
     ):
         assert model_dim % head_count == 0
         super().__init__()
         self.dim_per_head = model_dim // head_count
         self.model_dim = model_dim
-        self.head_count = head_count
+        self.total_head_count = head_count
+        self.head_count = head_count if active_heads is None else int(active_heads)
         self.causal_mask = causal_mask
         self.stage1_bias = stage1_bias
         self.stage1_summary = stage1_summary
         self.zero_diag = zero_diag
         self.permute_speakers = permute_speakers
         self._override_stage1_summary = None
+        self._override_head_mask = None
 
-        self.linear_k = nn.Linear(model_dim, head_count * self.dim_per_head)
-        self.linear_v = nn.Linear(model_dim, head_count * self.dim_per_head)
-        self.linear_q = nn.Linear(model_dim, head_count * self.dim_per_head)
+        inner_dim = self.head_count * self.dim_per_head
+        if inner_dim > 0:
+            self.linear_k = nn.Linear(model_dim, inner_dim)
+            self.linear_v = nn.Linear(model_dim, inner_dim)
+            self.linear_q = nn.Linear(model_dim, inner_dim)
+            self.linear = nn.Linear(inner_dim, model_dim)
+        else:
+            self.linear_k = self.linear_v = self.linear_q = self.linear = None
         self.softmax = nn.Softmax(dim=-1)
-        self.linear = nn.Linear(model_dim, model_dim)
 
         if stage1_bias:
             init_dist = math.log(math.expm1(0.1))
@@ -846,7 +867,12 @@ class CrossModalAttention(nn.Module):
     def set_stage1_override(self, stage1_summary=None):
         self._override_stage1_summary = stage1_summary
 
+    def set_head_override(self, head_mask=None):
+        self._override_head_mask = head_mask
+
     def forward(self, key, value, query, mask=None, spk_idx=None, bias_spk_idx=None, same_turn=False):
+        if self.head_count == 0 or self.linear is None:
+            return query.new_zeros(query.shape)
         if same_turn:
             return self.linear(self.linear_v(value))
         batch_size = key.size(0)
@@ -887,7 +913,11 @@ class CrossModalAttention(nn.Module):
             scores = scores.masked_fill(causal, -1e10)
 
         attn = self.softmax(scores)
-        context = torch.matmul(attn, value).transpose(1, 2).contiguous().view(
+        attended = torch.matmul(attn, value)
+        if self._override_head_mask is not None:
+            hmask = torch.as_tensor(self._override_head_mask, device=attended.device, dtype=attended.dtype)
+            attended = attended * hmask.view(1, head_count, 1, 1)
+        context = attended.transpose(1, 2).contiguous().view(
             batch_size, -1, head_count * dim_per_head
         )
         return self.linear(context)
@@ -1212,6 +1242,8 @@ class TAMEDModel(nn.Module):
         dense_single_width=1167,
         dense_two_width=518,
         text_encoder=None,
+        placebo_scale=1.0,
+        pathway_dropout=0.0,
     ):
         super().__init__()
         self.temp = temp
@@ -1256,6 +1288,8 @@ class TAMEDModel(nn.Module):
             variant=variant,
             dense_single_width=dense_single_width,
             dense_two_width=dense_two_width,
+            placebo_scale=placebo_scale,
+            pathway_dropout=pathway_dropout,
         )
 
         text_s1_summary = stage1_text_summary if stage1_text_summary is not None else stage1_summary
@@ -1488,35 +1522,62 @@ class TAMEDModel(nn.Module):
 
 
 class DialogueActTransformer(nn.Module):
-    """Four-layer encoder for dialogue acts or abstract sentence roles."""
+    """Plain Transformer encoder for dialogue acts (bias), sentence roles / NER (context routes),
+    skip-connection removals, and attention-head removals (Tables 4, 14, and 20)."""
 
     def __init__(self, d_text, d_model, heads, n_classes, n_speakers, dropout, bias_modes,
-                 residual_routes=False, ffn_width=None):
+                 residual_routes=False, ffn_width=None, pathway_kind=None, n_layers=None):
         super().__init__()
+        if pathway_kind is None:
+            pathway_kind = 'residual' if residual_routes else 'bias'
+        if pathway_kind not in ('bias', 'residual', 'skip', 'head'):
+            raise ValueError(f'Unknown pathway_kind: {pathway_kind!r}')
+        self.pathway_kind = pathway_kind
+        self.layer_modes = tuple(bias_modes)
+        self._layer_override = None
+        num_layers = (n_layers or heads) if pathway_kind == 'head' else len(self.layer_modes)
+        self.n_layers = num_layers
+
         self.in_proj = nn.Linear(d_text, d_model)
-        self.speakers = None if residual_routes else nn.Embedding(n_speakers + 1, d_model, padding_idx=n_speakers)
-        self.route_weights = nn.Parameter(torch.ones(len(bias_modes))) if residual_routes else None
+        self.speakers = nn.Embedding(n_speakers + 1, d_model, padding_idx=n_speakers) if pathway_kind == 'bias' else None
+        self.route_weights = nn.Parameter(torch.ones(num_layers)) if pathway_kind == 'residual' else None
         self.positions = PositionalEncoding(d_model)
-        self.stages = nn.ModuleList([
-            CrossModalAttention(heads, d_model, stage1_bias=not residual_routes, stage1_summary=mode)
-            for mode in bias_modes
-        ])
-        self.norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in bias_modes])
+
+        if pathway_kind == 'head':
+            if len(self.layer_modes) != heads:
+                raise ValueError(f'Attention-head removal requires {heads} mode flags, got {len(self.layer_modes)}')
+            n_active_heads = sum(1 for m in self.layer_modes if m == 'phi')
+            self.stages = nn.ModuleList([
+                CrossModalAttention(heads, d_model, stage1_bias=False, active_heads=n_active_heads)
+                for _ in range(num_layers)
+            ])
+        else:
+            self.stages = nn.ModuleList([
+                CrossModalAttention(
+                    heads, d_model, stage1_bias=(pathway_kind == 'bias'),
+                    stage1_summary=self.layer_modes[i] if pathway_kind == 'bias' else 'phi',
+                )
+                for i in range(num_layers)
+            ])
+        self.norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(num_layers)])
         self.ffns = nn.ModuleList([
-            PositionwiseFeedForward(d_model, ffn_width or d_model, dropout) for _ in bias_modes
+            PositionwiseFeedForward(d_model, ffn_width or d_model, dropout) for _ in range(num_layers)
         ])
         self.dropout = nn.Dropout(dropout)
         self.classifier = nn.Linear(d_model, n_classes)
-        self.layer_modes = tuple(bias_modes)
-        self._layer_override = None
 
     def iter_moe_layers(self):
         return iter(())
 
     def set_ablation_override(self, layer_biases=None, **kwargs):
-        self._layer_override = layer_biases
-        for layer, mode in zip(self.stages, layer_biases or (None,) * len(self.stages)):
-            layer.set_stage1_override(mode)
+        self._layer_override = tuple(layer_biases) if layer_biases is not None else None
+        if self.pathway_kind == 'bias':
+            for layer, mode in zip(self.stages, layer_biases or (None,) * len(self.stages)):
+                layer.set_stage1_override(mode)
+        elif self.pathway_kind == 'head':
+            head_mask = [1.0 if m == 'phi' else 0.0 for m in layer_biases] if layer_biases is not None else None
+            for layer in self.stages:
+                layer.set_head_override(head_mask)
 
     def clear_ablation_override(self):
         self.set_ablation_override()
@@ -1539,9 +1600,13 @@ class DialogueActTransformer(nn.Module):
                 preceding_mean = (states.cumsum(dim=1) - states) / preceding_count
                 x = x + self.route_weights[i] * preceding_mean
             q = norm(x)
-            x = x + self.dropout(
+            attn_out = self.dropout(
                 layer(q, q, q, mask=padding.unsqueeze(1), spk_idx=speaker_ids, bias_spk_idx=bias_spk_idx)
             )
+            if self.pathway_kind == 'skip' and modes[i] == 'zero':
+                x = attn_out
+            else:
+                x = x + attn_out
             x = ffn(x)
         logits = self.classifier(x)
         zero = logits.new_zeros(())
@@ -1582,6 +1647,8 @@ class SingleStreamMoE(nn.Module):
         dense_single_width=None,
         text_encoder=None,
         expert_width=None,
+        placebo_scale=1.0,
+        pathway_dropout=0.0,
     ):
         super().__init__()
         self.backbone = backbone
@@ -1645,6 +1712,8 @@ class SingleStreamMoE(nn.Module):
             variant='dense_single' if variant == 'dense_single' else 'tamed',
             dense_single_width=dense_single_width or 1167,
             separate_stage2=separate_stage2,
+            placebo_scale=placebo_scale,
+            pathway_dropout=pathway_dropout,
         )
         self.classifier = nn.Linear(hidden_dim, n_classes)
 

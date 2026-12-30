@@ -298,10 +298,14 @@ def build_model(args, ds_cfg):
     n_classes = ds_cfg['n_classes']
     n_speakers = ds_cfg['n_speakers']
     if args.backbone == 'dialogue_act_transformer':
+        pathway_kind = args.pathway_kind
+        if pathway_kind == 'auto':
+            pathway_kind = 'residual' if args.dataset in ('PubMedRCT', 'CoNLL2003') else 'bias'
         return DialogueActTransformer(
             args.d_text, args.hidden_dim, args.n_heads, n_classes, n_speakers, args.dropout, args.layer_biases,
-            residual_routes=args.dataset in ('PubMedRCT', 'CoNLL2003'),
             ffn_width=args.dense_ffn_width,
+            pathway_kind=pathway_kind,
+            n_layers=ds_cfg.get('n_layers', 4),
         )
     text_encoder = None
     if args.unfreeze_text_encoder:
@@ -342,6 +346,8 @@ def build_model(args, ds_cfg):
             variant=args.variant,
             dense_single_width=args.dense_single_width if args.dense_single_width_explicit else None,
             text_encoder=text_encoder,
+            placebo_scale=args.placebo_scale,
+            pathway_dropout=args.pathway_dropout,
         )
 
     return TAMEDModel(
@@ -390,6 +396,8 @@ def build_model(args, ds_cfg):
         dense_single_width=args.dense_single_width,
         dense_two_width=args.dense_two_width,
         text_encoder=text_encoder,
+        placebo_scale=args.placebo_scale,
+        pathway_dropout=args.pathway_dropout,
     )
 
 
@@ -580,6 +588,8 @@ def run_epoch(
         'mf1': round(mf1_raw, 2),
         'mf1_raw': mf1_raw,
         'acc': round(acc_raw, 2),
+        'acc_raw': acc_raw,
+        'ce_nats': calib['nll'],
         'cm': cm,
         'calibration': calib,
         'dialogues': dialogue_records,
@@ -692,6 +702,7 @@ def parse_args():
     parser.add_argument('--dropout', type=float, default=None)
     parser.add_argument('--batch-size', type=int, default=None)
     parser.add_argument('--epochs', type=int, default=None)
+    parser.add_argument('--epoch-scale', type=float, default=1.0, help='Scale default epochs (e.g. 0.5 or 1.5 for Appendix A.4 budget controls)')
     parser.add_argument('--temp', type=float, default=None)
     parser.add_argument('--no-class-weight', action='store_true')
 
@@ -739,9 +750,13 @@ def parse_args():
     expert_context.add_argument('--context-free-experts', action='store_true')
     expert_context.add_argument('--same-turn-experts', action='store_true')
     parser.add_argument('--layer-biases', nargs='+', choices=['phi', 'zero'])
+    parser.add_argument('--pathway-kind', default='auto', choices=['auto', 'bias', 'residual', 'skip', 'head'],
+                        help='Pathway removal kind for DialogueActTransformer (Table 4 & Table 14)')
     parser.add_argument('--dense-ffn-width', type=int)
     parser.add_argument('--router-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
     parser.add_argument('--expert-summary', default=None, choices=['phi', 'zero', 'drop', 'placebo', 'mean', 'resample'])
+    parser.add_argument('--placebo-scale', type=float, default=1.0, help='Scale of orthogonal placebo vector (0.5, 1.0, 2.0; Table 10 & App. A.4)')
+    parser.add_argument('--pathway-dropout', type=float, default=0.0, help='Random bias-removal probability during training (App. A.4 saturation control)')
     parser.add_argument('--dense-single-width', type=int, default=None)
     parser.add_argument('--dense-two-width', type=int, default=None)
 
@@ -781,6 +796,7 @@ def parse_args():
     parser.add_argument('--load-ckpt', default=None)
     parser.add_argument('--eval-only', action='store_true')
     parser.add_argument('--eval-valid', action='store_true')
+    parser.add_argument('--eval-train-ce', action='store_true', help='Also evaluate training cross-entropy in nats after eval overrides (App. A.4)')
     parser.add_argument('--speaker-probe', action='store_true', help='Evaluate the placebo speaker-readout diagnostic on a saved checkpoint')
     parser.add_argument('--valid-only', action='store_true', help='Evaluate validation and skip all test scoring')
     parser.add_argument('--track-optimistic-test', action='store_true')
@@ -807,12 +823,13 @@ def resolve_defaults(args, cfg):
     if args.text_encoder_top_layers is not None and not args.unfreeze_text_encoder:
         raise ValueError('--text-encoder-top-layers requires --unfreeze-text-encoder')
     if args.backbone == 'dialogue_act_transformer':
-        n_layers = ds_cfg.get('n_layers', 4)
+        pathway_kind = ('residual' if args.dataset in ('PubMedRCT', 'CoNLL2003') else 'bias') if args.pathway_kind == 'auto' else args.pathway_kind
+        n_pathways = ds_cfg.get('n_heads', defaults['n_heads']) if pathway_kind == 'head' else ds_cfg.get('n_layers', 4)
         if args.layer_biases is None:
-            args.layer_biases = ('phi',) * n_layers
+            args.layer_biases = ('phi',) * n_pathways
         for modes in (args.layer_biases, args.eval_layer_biases):
-            if modes is not None and len(modes) != n_layers:
-                raise ValueError(f'Layer removal flags require exactly {n_layers} values for {args.dataset}')
+            if modes is not None and len(modes) != n_pathways:
+                raise ValueError(f'Layer/head removal flags require exactly {n_pathways} values for {args.dataset} ({pathway_kind})')
         if args.dense_ffn_width is None:
             args.dense_ffn_width = ds_cfg.get('ffn_width')
 
@@ -829,7 +846,7 @@ def resolve_defaults(args, cfg):
     if args.batch_size is None:
         args.batch_size = ds_cfg['batch_size']
     if args.epochs is None:
-        args.epochs = ds_cfg['epochs']
+        args.epochs = max(1, round(ds_cfg['epochs'] * args.epoch_scale))
     if args.temp is None:
         args.temp = ds_cfg['temp']
     if args.hidden_dim is None:
@@ -956,6 +973,12 @@ def main():
         torch.save(model.state_dict(), ckpt_path)
 
     apply_eval_overrides(model, args)
+    train_eval_res = None
+    if args.eval_train_ce:
+        train_eval_res = run_epoch(
+            model, loss_ce, loss_kl, loss_edl, train_loader,
+            args, n_classes, n_speakers, device, train=False,
+        )
     valid_eval_res = None
     if args.eval_valid or args.valid_only:
         valid_eval_res = run_epoch(
@@ -1007,6 +1030,10 @@ def main():
         'test_mf1': test_res.get('mf1'),
         'test_mf1_raw': test_res.get('mf1_raw'),
         'test_acc': test_res.get('acc'),
+        'test_acc_raw': test_res.get('acc_raw'),
+        'test_ce_nats': test_res.get('ce_nats'),
+        'valid_ce_nats': valid_eval_res['ce_nats'] if valid_eval_res is not None else None,
+        'train_ce_nats': train_eval_res['ce_nats'] if train_eval_res is not None else None,
         'optimistic_max_test_wf1': round(optimistic_max_test_wf1, 4) if optimistic_max_test_wf1 is not None else None,
         'optimistic_max_test_epoch': optimistic_max_test_epoch,
         'calibration': test_res.get('calibration'),

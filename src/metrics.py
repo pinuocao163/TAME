@@ -500,8 +500,13 @@ def check_calibration_protocol(
     probe_key=None,
     reference_offset=None,
     use_prior_as_offset=False,
+    pathway_se=None,
 ):
-    """Two-part calibration check and failure-inclusive run-budget protocol (Section 4.4, Tables 10 and 11).
+    """Two-part calibration check and failure-inclusive run-budget protocol (Section 4.4, Algorithm 1, Tables 12 and 15).
+
+    Supports fixed borderline bands (default [0.10, 0.20], half-width 0.05) and Algorithm 1's
+    noise-aware adaptive band w_k = max(0.05, s_hat_k) when per-pathway paired bootstrap
+    standard errors `pathway_se` are supplied.
 
     Run-budget accounting (excluding the shared intact model, probe-first default):
       - Structural check fails: reject before training probe/control -> K models.
@@ -561,8 +566,12 @@ def check_calibration_protocol(
 
     lo, hi = float(borderline_band[0]), float(borderline_band[1])
     band_center, band_half = 0.5 * (lo + hi), 0.5 * (hi - lo)
+    half_widths = {
+        k: max(band_half, float(pathway_se.get(k, 0.0))) if pathway_se else band_half
+        for k in calibrated
+    }
     borderline = (
-        [k for k, v in calibrated.items() if k != probe_key and abs(v - band_center) <= band_half + 1e-9]
+        [k for k, v in calibrated.items() if k != probe_key and abs(v - band_center) <= half_widths[k] + 1e-9]
         if accepted
         else []
     )
@@ -616,6 +625,7 @@ def check_calibration_protocol(
         'calibrated_control': cal_control,
         'calibrated_pooled': cal_pooled,
         'borderline_band': [lo, hi],
+        'borderline_half_widths': half_widths if pathway_se else None,
         'borderline_pathways': borderline,
         'n_borderline': len(borderline) if borderline is not None else None,
         'retrain_individually': retrain_individually,
@@ -623,6 +633,56 @@ def check_calibration_protocol(
         'protocol_models': protocol_models,
         'all_retrain_runs': all_retrain_runs,
         'protocol_runs': protocol_runs,
+    }
+
+
+def evaluate_gray_zone_decision(probe_gap, reference_gap=None, low=0.05, high=0.11, threshold=0.08):
+    """Step 4 two-stage gray-zone 5->15-seed check (Table 5 & Appendix D.5).
+
+    Returns:
+      - 'accept_5s' if max(probe_gap, reference_gap) <= 0.05
+      - 'reject_5s' if max(probe_gap, reference_gap) > 0.11
+      - 'upgrade_15s' if it falls in (0.05, 0.11], signaling that only intact/probe/control
+        should be upgraded to 15 seeds and re-checked against `threshold` (0.08).
+    """
+    gaps = [float(probe_gap)]
+    if reference_gap is not None:
+        gaps.append(float(reference_gap))
+    score = max(gaps)
+    if score <= float(low) + 1e-12:
+        action = 'accept_5s'
+    elif score > float(high) + 1e-12:
+        action = 'reject_5s'
+    else:
+        action = 'upgrade_15s'
+    return {
+        'score': score,
+        'low': float(low),
+        'high': float(high),
+        'threshold': float(threshold),
+        'action': action,
+    }
+
+
+def additive_gradient_implied_all(rec_singles, rec_pairs):
+    """Implied all-off recovery under additive gradients (Appendix A.4):
+    R(S_all) = sum_{i<j} R(ij) - (K - 2) * sum_i R(i).
+    Works identically for W-F1 recoveries and training cross-entropy recoveries (nats)."""
+    singles = list(rec_singles.values()) if isinstance(rec_singles, dict) else list(rec_singles)
+    pairs = list(rec_pairs.values()) if isinstance(rec_pairs, dict) else list(rec_pairs)
+    k = len(singles)
+    if k < 3:
+        raise ValueError('Additive-gradient K-pathway identity requires K >= 3')
+    expected_pairs = k * (k - 1) // 2
+    if len(pairs) != expected_pairs:
+        raise ValueError(f'Expected {expected_pairs} pairwise recoveries for K={k}, got {len(pairs)}')
+    single_sum = float(sum(float(v) for v in singles))
+    pair_sum = float(sum(float(v) for v in pairs))
+    return {
+        'K': k,
+        'single_sum': single_sum,
+        'pair_sum': pair_sum,
+        'implied_all': pair_sum - (k - 2) * single_sum,
     }
 
 

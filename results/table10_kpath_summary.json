@@ -2,6 +2,7 @@
   "MELD-F_K4": {
     "score_type": "relative_to_intact",
     "paper_source": "Table 12a (test W-F1 differences relative to the intact K=4 model)",
+    "J_intact": 67.42,
     "encoder": "frozen",
     "Rel_singles": {
       "router": 0.42,
@@ -26,6 +27,7 @@
   "S5_K4": {
     "score_type": "relative_to_intact",
     "paper_source": "Table 12a (test W-F1 differences relative to the intact K=4 model)",
+    "J_intact": 74.45,
     "encoder": "frozen",
     "Rel_singles": {
       "router": 0.64,
@@ -50,6 +52,7 @@
   "M3ED_K4": {
     "score_type": "relative_to_intact",
     "paper_source": "Table 12a (test W-F1 differences relative to the intact K=4 model)",
+    "J_intact": 58.48,
     "encoder": "frozen",
     "Rel_singles": {
       "router": 0.66,
@@ -74,6 +77,7 @@
   "MELD-F_K6": {
     "score_type": "relative_to_intact",
     "paper_source": "Table 12a (test W-F1 differences relative to the intact K=6 model)",
+    "J_intact": 67.68,
     "encoder": "frozen",
     "Rel_singles": {
       "router": 0.41,
@@ -102,6 +106,7 @@
   "S5_1utt_K4": {
     "score_type": "relative_to_intact",
     "paper_source": "Table 12b (test W-F1 differences relative to the intact context-free K=4 model)",
+    "J_intact": 71.64,
     "encoder": "frozen",
     "Rel_singles": {
       "router": 0.46,
@@ -126,6 +131,7 @@
   "MELD-F_unfrozen_K4": {
     "score_type": "relative_to_intact",
     "paper_source": "Table 12b (test W-F1 differences relative to the intact unfrozen-encoder K=4 model)",
+    "J_intact": 67.82,
     "encoder": "unfrozen",
     "Rel_singles": {
       "router": 0.43,
@@ -150,6 +156,7 @@
   "S5_unfrozen_K4": {
     "score_type": "relative_to_intact",
     "paper_source": "Table 12b (test W-F1 differences relative to the intact unfrozen-encoder K=4 model)",
+    "J_intact": 74.91,
     "encoder": "unfrozen",
     "Rel_singles": {
       "router": 0.57,

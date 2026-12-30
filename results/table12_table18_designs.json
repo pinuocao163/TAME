@@ -337,13 +337,43 @@
       "MELD-F": {"experts": [-0.01, -0.11, 0.09], "first_stage": [0.04, -0.05, 0.13], "view_fusion": [-0.03, -0.12, 0.05]},
       "S5": {"experts": [-0.01, -0.14, 0.12], "first_stage": [-0.03, -0.19, 0.12], "view_fusion": [0.04, -0.13, 0.20]},
       "M3ED": {"experts": [0.03, -0.09, 0.16], "first_stage": [0.02, -0.08, 0.12], "view_fusion": [0.00, -0.12, 0.11]},
-      "S5_15seeds": {"experts": [0.00, -0.11, 0.11], "first_stage": [-0.02, -0.15, 0.11], "view_fusion": [0.02, -0.12, 0.16]}
+      "S5_15seeds": {"experts": [0.00, -0.11, 0.11], "first_stage": [-0.02, -0.15, 0.11], "view_fusion": [0.02, -0.12, 0.16]},
+      "MELD-F_15seeds": {"experts": [-0.01, -0.10, 0.08], "first_stage": [0.02, -0.06, 0.10], "view_fusion": [-0.02, -0.10, 0.05]},
+      "M3ED_15seeds": {"experts": [0.02, -0.09, 0.13], "first_stage": [0.01, -0.08, 0.10], "view_fusion": [-0.01, -0.11, 0.09]}
     },
     "k4_corrected_cost_error_90ci_seed_only": {
       "MELD-F": {"experts": [-0.01, -0.07, 0.05], "first_stage": [0.04, -0.01, 0.09], "view_fusion": [-0.03, -0.08, 0.02]},
       "S5": {"experts": [-0.01, -0.08, 0.06], "first_stage": [-0.03, -0.11, 0.05], "view_fusion": [0.04, -0.04, 0.12]},
       "M3ED": {"experts": [0.03, -0.03, 0.09], "first_stage": [0.02, -0.04, 0.07], "view_fusion": [0.00, -0.06, 0.06]},
-      "S5_15seeds": {"experts": [0.00, -0.04, 0.04], "first_stage": [-0.02, -0.06, 0.03], "view_fusion": [0.02, -0.03, 0.07]}
+      "S5_15seeds": {"experts": [0.00, -0.04, 0.04], "first_stage": [-0.02, -0.06, 0.03], "view_fusion": [0.02, -0.03, 0.07]},
+      "MELD-F_15seeds": {"experts": [-0.01, -0.05, 0.03], "first_stage": [0.02, -0.01, 0.05], "view_fusion": [-0.02, -0.05, 0.02]},
+      "M3ED_15seeds": {"experts": [0.02, -0.02, 0.06], "first_stage": [0.01, -0.02, 0.04], "view_fusion": [-0.01, -0.05, 0.02]}
+    },
+    "decoder_only_qwen25_1_5b_pubmed_rct": {
+      "model": "Qwen2.5-1.5B",
+      "trainable_top_layers": 2,
+      "probe_gap": 0.04,
+      "ablation_mae": 0.351,
+      "ablation_max": 0.39,
+      "control_mae": 0.026,
+      "control_max": 0.04,
+      "full_runs": 25,
+      "protocol_runs": 20,
+      "agree_val": "4/4",
+      "agree_test": "4/4",
+      "ctrl_Rel": 1.84,
+      "ctrl_Nec": 1.48,
+      "eta": 0.36,
+      "groups": {
+        "L1-7": {"Rel": 0.40, "Nec": 0.06, "Rec": 0.34, "Nec_hat": 0.04},
+        "L8-14": {"Rel": 0.66, "Nec": 0.28, "Rec": 0.39, "Nec_hat": 0.30},
+        "L15-21": {"Rel": 0.78, "Nec": 0.38, "Rec": 0.40, "is_probe": true},
+        "L22-28": {"Rel": 0.45, "Nec": 0.12, "Rec": 0.33, "Nec_hat": 0.09}
+      }
+    },
+    "appendix_a4_training_cross_entropy_k4_nats": {
+      "MELD-F": {"single_sum": 0.078, "pair_sum": 0.123, "implied_all": -0.033, "measured_all": 0.019},
+      "S5": {"single_sum": 0.134, "pair_sum": 0.207, "implied_all": -0.061, "measured_all": 0.033}
     },
     "table20_uncertainty_aware_resampling": {
       "draws": 10000,
