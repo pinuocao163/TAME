@@ -37,6 +37,7 @@ from src.metrics import (
     evaluate_single_seed_calibration,
     evaluate_subset_contrasts,
     evaluate_validation_frozen_protocol,
+    extract_kpath_differences,
     filter_dialogue_subset,
     inverse_variance_pool,
     load_arm_records,
@@ -172,12 +173,12 @@ def cmd_recovery_accounts(args):
         fixed_off = 0.20 if args.fixed_offset is None else args.fixed_offset
         for name, cfg in kp_data.items():
             encoder = cfg.get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen')
+            rel_s, nec_s, _, rel_all, nec_all, _ = extract_kpath_differences(cfg)
             kp_out[name] = evaluate_kpath_calibration(
-                cfg['J'],
-                cfg['F_singles'],
-                cfg['T_singles'],
-                cfg['F_all'],
-                cfg['T_all'],
+                rel_singles=rel_s,
+                nec_singles=nec_s,
+                rel_all=rel_all,
+                nec_all=nec_all,
                 shared_keys=cfg.get('shared_keys', ['router', 'experts']),
                 fixed_offset=fixed_off,
                 keeps_param_count=cfg.get('keeps_param_count', True),
@@ -538,12 +539,13 @@ def cmd_design_summary(args):
     for name, valid in data.get('validation_locked_26_pathways', {}).items():
         test = kpath[name]
         val_rel = valid['Rel_val']
+        test_rel, test_nec, _, _, _, test_rec_all = extract_kpath_differences(test)
         validation_replay[name] = evaluate_validation_frozen_protocol(
             val_rel, valid['ctrl_Rel'] - valid['ctrl_Nec'],
             {key: value - valid['Nec_val'][key] for key, value in val_rel.items()},
-            {key: test['J'] - score for key, score in test['F_singles'].items()},
-            {key: test['J'] - score for key, score in test['T_singles'].items()},
-            test['T_all'] - test['F_all'],
+            test_rel,
+            test_nec,
+            test_rec_all,
             keeps_param_count=test.get('keeps_param_count', True),
             shared_upstream_source=test.get('shared_upstream_source', True),
             n_seeds=test['n_seeds'],
@@ -553,10 +555,7 @@ def cmd_design_summary(args):
     designs, joint_rows = {}, {}
     for name, published in data['table14_designs'].items():
         arm = kpath[name]
-        nec = {key: arm['J'] - score for key, score in arm['T_singles'].items()}
-        rel = {key: arm['J'] - score for key, score in arm['F_singles'].items()}
-        offset = arm['T_all'] - arm['F_all']
-        recoveries = {key: rel[key] - nec[key] for key in rel}
+        rel, nec, recoveries, _, _, offset = extract_kpath_differences(arm)
         n_seeds = arm['n_seeds']
         plan = check_calibration_protocol(
             rel, offset, rec_singles=recoveries, n_seeds=n_seeds,

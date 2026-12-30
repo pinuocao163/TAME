@@ -1,5 +1,5 @@
 {
-  "description": "Published 5-seed placement results from Table 1, Table 5, and Table 6 of the paper (W-F1 points).",
+  "description": "Published 5-seed placement results from Tables 1, 7, and 8 of the paper (W-F1 points).",
   "table1_and_table6_placements": {
     "wavlm_clip_dynamic_contextualized": [
       {

@@ -1,5 +1,5 @@
 {
-  "source": "Tables 3-4 and 11-23 (Appendix D.3-D.6) of the paper. Reported summaries in weighted F1 / entity F1 points, without predictions or per-seed scores.",
+  "source": "Tables 3-5 and 12-21 (Appendix D.3-D.5) of the paper. Reported summaries in weighted F1 / entity F1 points, without raw predictions or per-seed dialogue pickles.",
   "validation_locked": {
     "agree_validation_locked_full_retrain": 30,
     "agree_test_full_retrain": 28,

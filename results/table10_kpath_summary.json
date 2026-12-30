@@ -1,20 +1,22 @@
 {
   "MELD-F_K4": {
-    "J": 67.11,
-    "F_singles": {
-      "router": 66.69,
-      "experts": 66.9,
-      "first_stage": 66.73,
-      "view_fusion": 66.85
+    "score_type": "relative_to_intact",
+    "paper_source": "Table 12a (test W-F1 differences relative to the intact K=4 model)",
+    "encoder": "frozen",
+    "Rel_singles": {
+      "router": 0.42,
+      "experts": 0.21,
+      "first_stage": 0.38,
+      "view_fusion": 0.26
     },
-    "T_singles": {
-      "router": 66.85,
-      "experts": 67.02,
-      "first_stage": 66.9,
-      "view_fusion": 66.95
+    "Nec_singles": {
+      "router": 0.26,
+      "experts": 0.09,
+      "first_stage": 0.21,
+      "view_fusion": 0.16
     },
-    "F_all": 66.13,
-    "T_all": 66.26,
+    "Rel_all": 0.98,
+    "Nec_all": 0.85,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
@@ -22,21 +24,23 @@
     "reference_offset": 0.17
   },
   "S5_K4": {
-    "J": 74.09,
-    "F_singles": {
-      "router": 73.45,
-      "experts": 73.76,
-      "first_stage": 73.56,
-      "view_fusion": 73.64
+    "score_type": "relative_to_intact",
+    "paper_source": "Table 12a (test W-F1 differences relative to the intact K=4 model)",
+    "encoder": "frozen",
+    "Rel_singles": {
+      "router": 0.64,
+      "experts": 0.33,
+      "first_stage": 0.53,
+      "view_fusion": 0.45
     },
-    "T_singles": {
-      "router": 73.75,
-      "experts": 74.03,
-      "first_stage": 73.81,
-      "view_fusion": 73.96
+    "Nec_singles": {
+      "router": 0.34,
+      "experts": 0.06,
+      "first_stage": 0.28,
+      "view_fusion": 0.13
     },
-    "F_all": 72.69,
-    "T_all": 72.97,
+    "Rel_all": 1.4,
+    "Nec_all": 1.12,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
@@ -44,21 +48,23 @@
     "reference_offset": 0.24
   },
   "M3ED_K4": {
-    "J": 58.0,
-    "F_singles": {
-      "router": 57.34,
-      "experts": 57.5,
-      "first_stage": 57.44,
-      "view_fusion": 57.49
+    "score_type": "relative_to_intact",
+    "paper_source": "Table 12a (test W-F1 differences relative to the intact K=4 model)",
+    "encoder": "frozen",
+    "Rel_singles": {
+      "router": 0.66,
+      "experts": 0.5,
+      "first_stage": 0.56,
+      "view_fusion": 0.51
     },
-    "T_singles": {
-      "router": 57.68,
-      "experts": 57.81,
-      "first_stage": 57.74,
-      "view_fusion": 57.77
+    "Nec_singles": {
+      "router": 0.32,
+      "experts": 0.19,
+      "first_stage": 0.26,
+      "view_fusion": 0.23
     },
-    "F_all": 56.59,
-    "T_all": 56.87,
+    "Rel_all": 1.41,
+    "Nec_all": 1.13,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
@@ -66,25 +72,27 @@
     "reference_offset": 0.27
   },
   "MELD-F_K6": {
-    "J": 67.11,
-    "F_singles": {
-      "router": 66.7,
-      "experts": 66.9,
-      "first_stage_text": 66.72,
-      "first_stage_av": 66.89,
-      "view_fusion": 66.76,
-      "branch_gates": 66.88
+    "score_type": "relative_to_intact",
+    "paper_source": "Table 12a (test W-F1 differences relative to the intact K=6 model)",
+    "encoder": "frozen",
+    "Rel_singles": {
+      "router": 0.41,
+      "experts": 0.21,
+      "first_stage_text": 0.39,
+      "first_stage_av": 0.22,
+      "view_fusion": 0.35,
+      "branch_gates": 0.23
     },
-    "T_singles": {
-      "router": 66.86,
-      "experts": 67.07,
-      "first_stage_text": 66.88,
-      "first_stage_av": 67.03,
-      "view_fusion": 66.89,
-      "branch_gates": 67.0
+    "Nec_singles": {
+      "router": 0.25,
+      "experts": 0.04,
+      "first_stage_text": 0.23,
+      "first_stage_av": 0.08,
+      "view_fusion": 0.22,
+      "branch_gates": 0.11
     },
-    "F_all": 65.82,
-    "T_all": 65.96,
+    "Rel_all": 1.29,
+    "Nec_all": 1.15,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
@@ -92,22 +100,23 @@
     "reference_offset": 0.17
   },
   "S5_1utt_K4": {
+    "score_type": "relative_to_intact",
+    "paper_source": "Table 12b (test W-F1 differences relative to the intact context-free K=4 model)",
     "encoder": "frozen",
-    "J": 71.64,
-    "F_singles": {
-      "router": 71.18,
-      "experts": 70.97,
-      "first_stage": 71.13,
-      "view_fusion": 71.33
+    "Rel_singles": {
+      "router": 0.46,
+      "experts": 0.67,
+      "first_stage": 0.51,
+      "view_fusion": 0.31
     },
-    "T_singles": {
-      "router": 71.53,
-      "experts": 71.37,
-      "first_stage": 71.5,
-      "view_fusion": 71.57
+    "Nec_singles": {
+      "router": 0.11,
+      "experts": 0.27,
+      "first_stage": 0.14,
+      "view_fusion": 0.07
     },
-    "F_all": 70.02,
-    "T_all": 70.26,
+    "Rel_all": 1.62,
+    "Nec_all": 1.38,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
@@ -115,21 +124,23 @@
     "reference_offset": 0.24
   },
   "MELD-F_unfrozen_K4": {
-    "J": 67.11,
-    "F_singles": {
-      "router": 66.68,
-      "experts": 66.87,
-      "first_stage": 66.7,
-      "view_fusion": 66.79
+    "score_type": "relative_to_intact",
+    "paper_source": "Table 12b (test W-F1 differences relative to the intact unfrozen-encoder K=4 model)",
+    "encoder": "unfrozen",
+    "Rel_singles": {
+      "router": 0.43,
+      "experts": 0.24,
+      "first_stage": 0.41,
+      "view_fusion": 0.32
     },
-    "T_singles": {
-      "router": 66.97,
-      "experts": 67.06,
-      "first_stage": 66.98,
-      "view_fusion": 66.99
+    "Nec_singles": {
+      "router": 0.14,
+      "experts": 0.05,
+      "first_stage": 0.13,
+      "view_fusion": 0.12
     },
-    "F_all": 66.1,
-    "T_all": 66.26,
+    "Rel_all": 1.01,
+    "Nec_all": 0.85,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,
@@ -137,21 +148,23 @@
     "reference_offset": 0.17
   },
   "S5_unfrozen_K4": {
-    "J": 74.09,
-    "F_singles": {
-      "router": 73.52,
-      "experts": 73.8,
-      "first_stage": 73.55,
-      "view_fusion": 73.64
+    "score_type": "relative_to_intact",
+    "paper_source": "Table 12b (test W-F1 differences relative to the intact unfrozen-encoder K=4 model)",
+    "encoder": "unfrozen",
+    "Rel_singles": {
+      "router": 0.57,
+      "experts": 0.29,
+      "first_stage": 0.54,
+      "view_fusion": 0.45
     },
-    "T_singles": {
-      "router": 73.89,
-      "experts": 74.03,
-      "first_stage": 73.91,
-      "view_fusion": 73.93
+    "Nec_singles": {
+      "router": 0.2,
+      "experts": 0.06,
+      "first_stage": 0.18,
+      "view_fusion": 0.16
     },
-    "F_all": 72.77,
-    "T_all": 73.02,
+    "Rel_all": 1.32,
+    "Nec_all": 1.07,
     "shared_keys": ["router", "experts"],
     "keeps_param_count": true,
     "shared_upstream_source": true,

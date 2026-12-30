@@ -1,5 +1,5 @@
 {
-  "source": "Published summary values from Table 9 and Appendix D.2. Errors and intervals are in weighted F1 points. Probabilities are percentages.",
+  "source": "Published summary values from Table 11 and Appendix D.2. Errors and intervals are in weighted F1 points. Probabilities are percentages.",
   "table8a": {
     "n_pathways": 14,
     "decision_threshold": 0.15,

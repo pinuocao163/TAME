@@ -1,13 +1,18 @@
-# Artifact availability and export
+# Artifact Availability and Export
 
-This release contains schemas and export instructions. The original per-dialogue, per-seed predictions, confusion matrices, and subset data are unavailable in the release. The summaries in `results/` support point-summary checks. Recomputing the reported CIs, equivalence tests, and decision error probabilities requires the original predictions or reruns on the same data and splits.
+This release contains the full training, ablation, structural-check, and statistical evaluation codebase, together with published summary tables in `results/` and export schemas below. Original per-dialogue, per-seed prediction pickles (`*_dialogues.pk`) and raw per-dialogue confusion matrices are not included in this anonymous release due to third-party corpus redistribution constraints (IEMOCAP, MELD, M3ED) and unarchived intermediate prediction files.
+
+- **Verifiable immediately (no GPU or corpus files)**: run `python scripts/verify_published.py` and `python scripts/replay_baselines.py` to verify all point summaries, recovery accounts, ranking pairs, validation-locked decisions, final designs, borderline-band sweeps, live PyTorch computational-graph structural checks (Table 14), and a synthetic self-test of the bootstrap/TOST/resampling statistical code.
+- **Requires dialogue-level predictions from reruns**: recomputing the published dialogue-level bootstrap CIs, TOST equivalence intervals, and 10,000-draw protocol resampling rates (Tables 1, 5, 8, 10, 11, 16) requires running the training scripts with `--save-dialogues` on the respective corpora and passing the resulting pickles or exported confusion matrices to `scripts/evaluate.py`.
+
+## Export Schemas
 
 - `schema_confusion_matrix.json`: per-dialogue, per-seed confusion matrices for full dialogue and subset analyses
 - `schema_subset_counts.json`: subset counts (emotion shifts vs. stable turns, speaker switches vs. same-speaker turns)
 
 ## Exporting Artifacts
 
-After completing 5-seed runs with `--save-dialogues`, export per-dialogue confusion matrices and subset counts with:
+After completing 5-seed runs with `--save-dialogues`, export anonymized per-dialogue confusion matrices and subset counts with:
 
 ```bash
 python scripts/evaluate.py export \
@@ -23,7 +28,7 @@ python scripts/evaluate.py export \
 
 ## Paired and Crossed Bootstrap Comparisons
 
-Dialogue-level bootstrap commands `compare`, `compare-contrast`, `reliability`, `redundancy-compare`, and `loo` accept raw `*_dialogues.pk` or exported `confusion_matrices.json` files. Use matching seeds and dialogue IDs across arms.
+Dialogue-level bootstrap commands `compare`, `compare-contrast`, `reliability`, `redundancy-compare`, `protocol-bootstrap`, and `loo` accept raw `*_dialogues.pk` or exported `confusion_matrices.json` files. Use matching seeds and dialogue IDs across arms.
 
 ```bash
 python scripts/evaluate.py compare \
@@ -34,4 +39,4 @@ python scripts/evaluate.py compare \
   --ni-margin 0.15
 ```
 
-`scripts/evaluate.py subsets` accepts raw dialogue pickles or exports that include `subset_confusion_matrices`. `subset_counts.json` stores the corpus totals separately for each seed. The export contains counts, with no transcripts, media, or turn-level speaker sequences.
+`scripts/evaluate.py subsets` accepts raw dialogue pickles or exports that include `subset_confusion_matrices`. `subset_counts.json` stores the corpus totals separately for each seed. The export contains counts only, with no transcripts, media, or turn-level speaker sequences.

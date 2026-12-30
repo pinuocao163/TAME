@@ -1,12 +1,12 @@
 """Replays on the recorded aggregate scores (no training, standard library only).
 
-  1. Validation-locked strategies for the 30 pathways at K >= 4 (Tables 3 and 14), with the
+  1. Validation-locked strategies for the 30 pathways at K >= 4 (Tables 3 and 17), with the
      equal-budget and tuned-threshold baselines and the margins of the calibrated decisions.
-  2. Accepted settings that played no role in setting the tolerances (Table 13a).
-  3. Stress test with one or more extra probes (Table 5).
-  4. Training cost with and without corpus priors (Table 15).
-  5. Share of the variance in recovery that the setting explains (Table 9).
-  6. Errors in all accepted settings, pooled over tasks, with cluster-bootstrap CIs (Table 13a).
+  2. Accepted settings that played no role in setting the tolerances (Table 15a).
+  3. Stress test with one or more extra probes (Table 21).
+  4. Training cost with and without corpus priors (Table 18).
+  5. Share of the variance in recovery that the setting explains (Table 10).
+  6. Errors in all accepted settings, pooled over tasks, with cluster-bootstrap CIs (Table 15a).
   7. Decisions made without retraining at K >= 4, over all tasks, on test scores.
   8. Recovery of all pathways that additive gradients would imply (Appendix A.4).
 
@@ -36,6 +36,11 @@ RQ2 = load('table7_rq2_summary.json')
 
 def test_scores(name):
     m = KPATH[name]
+    if 'Rel_singles' in m and 'Nec_singles' in m:
+        rel = {k: round(float(v), 2) for k, v in m['Rel_singles'].items()}
+        nec = {k: round(float(v), 2) for k, v in m['Nec_singles'].items()}
+        eta = round(float(m['Rel_all']) - float(m['Nec_all']), 2)
+        return rel, nec, eta, m['reference_offset']
     rel = {k: round(m['J'] - v, 2) for k, v in m['F_singles'].items()}
     nec = {k: round(m['J'] - v, 2) for k, v in m['T_singles'].items()}
     return rel, nec, round(m['T_all'] - m['F_all'], 2), m['reference_offset']
@@ -200,7 +205,7 @@ JOINT = DESIGNS['table15_joint_removals']
 
 
 def section_stress():
-    print('3. Table 5 stress test on the seven accepted models')
+    print('3. Table 21 stress test on the seven accepted models')
     models = [
         (test_scores(name)[:3], DESIGNS['table14_designs'][name]['protocol_drop'])
         for name in ('MELD-F_K4', 'S5_K4', 'M3ED_K4', 'MELD-F_K6')

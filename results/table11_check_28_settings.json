@@ -176,7 +176,7 @@
     "name": "MELD-F (whole, additive)",
     "group": "Whole, additive",
     "probe_key": "router",
-    "placement_table6_Nec_singles": {"experts": -0.28},
+    "placement_table8_Nec_singles": {"experts": -0.28},
     "Rec_singles": {"router": 0.42, "experts": 0.44},
     "Rec_all": 0.41,
     "keeps_param_count": true,

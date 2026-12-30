@@ -995,29 +995,65 @@ def evaluate_offset_sources(
     return {'fixed_offset': float(fixed_offset), 'buckets': summary}
 
 
+def extract_kpath_differences(cfg):
+    """Return (rel_singles, nec_singles, rec_singles, rel_all, nec_all, rec_all) from either
+    direct relative-difference summaries (Table 12: Rel_singles/Nec_singles/Rel_all/Nec_all)
+    or absolute arm scores from training runs (J/F_singles/T_singles/F_all/T_all)."""
+    if 'Rel_singles' in cfg and 'Nec_singles' in cfg:
+        rel_singles = {k: float(v) for k, v in cfg['Rel_singles'].items()}
+        nec_singles = {k: float(cfg['Nec_singles'][k]) for k in rel_singles}
+        rec_singles = {k: float(rel_singles[k] - nec_singles[k]) for k in rel_singles}
+        rel_all = float(cfg['Rel_all'])
+        nec_all = float(cfg['Nec_all'])
+        rec_all = float(rel_all - nec_all)
+        return rel_singles, nec_singles, rec_singles, rel_all, nec_all, rec_all
+    j_score = float(cfg['J'])
+    f_s = cfg['F_singles']
+    t_s = cfg['T_singles']
+    names = list(f_s.keys())
+    rel_singles = {k: float(j_score - float(f_s[k])) for k in names}
+    nec_singles = {k: float(j_score - float(t_s[k])) for k in names}
+    rec_singles = {k: float(float(t_s[k]) - float(f_s[k])) for k in names}
+    rel_all = float(j_score - float(cfg['F_all']))
+    nec_all = float(j_score - float(cfg['T_all']))
+    rec_all = float(float(cfg['T_all']) - float(cfg['F_all']))
+    return rel_singles, nec_singles, rec_singles, rel_all, nec_all, rec_all
+
+
 def evaluate_band_sensitivity(
     kpath_settings,
     bands=(0.00, 0.02, 0.03, 0.05),
     thresholds=None,
     fixed_offset=0.20,
+    probe_threshold=0.08,
 ):
-    """Evaluate Table 13 decision accuracy across borderline half-widths and thresholds (Appendix D.3)."""
+    """Evaluate Figure 7 decision accuracy across borderline half-widths and thresholds on accepted frozen models."""
     if thresholds is None:
         thresholds = [cent / 100.0 for cent in range(5, 26)]
-    frozen = {
-        name: cfg for name, cfg in kpath_settings.items()
-        if cfg.get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen') == 'frozen'
-    }
+    accepted_frozen = {}
+    for name, cfg in kpath_settings.items():
+        encoder = cfg.get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen')
+        if encoder != 'frozen':
+            continue
+        rel, nec, rec, _, _, eta = extract_kpath_differences(cfg)
+        plan = check_calibration_protocol(
+            rel,
+            eta,
+            rec_singles=rec,
+            keeps_param_count=cfg.get('keeps_param_count', True),
+            shared_upstream_source=cfg.get('shared_upstream_source', True),
+            probe_threshold=probe_threshold,
+            n_seeds=cfg.get('n_seeds', 5),
+            reference_offset=cfg.get('reference_offset'),
+        )
+        if plan['accepted']:
+            accepted_frozen[name] = (rel, nec, eta)
     rows = {}
     ablation_correct = 0
     total_decisions = 0
     for idx, band in enumerate(bands):
         ctrl_ok = ctrl_not_retrained = fix_ok = tot = 0
-        for cfg in frozen.values():
-            j_score = float(cfg['J'])
-            rel = {k: j_score - float(v) for k, v in cfg['F_singles'].items()}
-            nec = {k: j_score - float(v) for k, v in cfg['T_singles'].items()}
-            eta = float(cfg['T_all'] - cfg['F_all'])
+        for rel, nec, eta in accepted_frozen.values():
             probe_key = max(rel, key=rel.get)
             for tau in thresholds:
                 for key, rel_k in rel.items():
@@ -1050,7 +1086,7 @@ def evaluate_band_sensitivity(
             'total_decisions': tot,
         }
     return {
-        'n_models': len(frozen),
+        'n_models': len(accepted_frozen),
         'n_thresholds': len(thresholds),
         'total_decisions': total_decisions,
         'plain_ablation_correct': ablation_correct,
@@ -1182,15 +1218,13 @@ def evaluate_ranking_pairs(kpath_settings):
     matched_pairs = 0
     reversals = []
     for name, cfg in kpath_settings.items():
-        j = float(cfg['J'])
-        f_s = cfg['F_singles']
-        t_s = cfg['T_singles']
-        keys = list(f_s.keys())
+        rel, nec, *_ = extract_kpath_differences(cfg)
+        keys = list(rel.keys())
         for idx_i in range(len(keys)):
             for idx_j in range(idx_i + 1, len(keys)):
                 ka, kb = keys[idx_i], keys[idx_j]
-                rel_a, rel_b = j - float(f_s[ka]), j - float(f_s[kb])
-                nec_a, nec_b = j - float(t_s[ka]), j - float(t_s[kb])
+                rel_a, rel_b = rel[ka], rel[kb]
+                nec_a, nec_b = nec[ka], nec[kb]
                 total_pairs += 1
                 diff_rel = rel_a - rel_b
                 diff_nec = nec_a - nec_b
@@ -1448,15 +1482,22 @@ def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_t
 
     four_path_row = None
     if kpath_settings:
-        # Table 9 includes all three K=4 settings with a frozen encoder.
+        # Figure 6 (offsets heatmap) includes the three accepted K=4 settings with a frozen encoder (n=12).
         e_plain, e_fix, e_ctrl = [], [], []
         for k_name, cfg in kpath_settings.items():
             encoder = cfg.get('encoder', 'unfrozen' if 'unfrozen' in k_name.lower() else 'frozen')
-            if len(cfg['F_singles']) == 4 and encoder == 'frozen':
+            rel_s, nec_s, _, rel_all, nec_all, _ = extract_kpath_differences(cfg)
+            if len(rel_s) == 4 and encoder == 'frozen':
                 res_k = evaluate_kpath_calibration(
-                    cfg['J'], cfg['F_singles'], cfg['T_singles'], cfg['F_all'], cfg['T_all'],
+                    rel_singles=rel_s, nec_singles=nec_s, rel_all=rel_all, nec_all=nec_all,
                     fixed_offset=fixed_offset,
+                    keeps_param_count=cfg.get('keeps_param_count', True),
+                    shared_upstream_source=cfg.get('shared_upstream_source', True),
+                    reference_offset=cfg.get('reference_offset'),
+                    is_frozen=True,
                 )
+                if not res_k['protocol']['accepted']:
+                    continue
                 for row in res_k['pathways'].values():
                     e_plain.append(row['abs_err_plain'])
                     e_fix.append(row['abs_err_fixed'])
@@ -2118,11 +2159,11 @@ def evaluate_single_seed_calibration(per_seed_settings):
 
 
 def evaluate_kpath_calibration(
-    j_score,
-    f_singles,
-    t_singles,
-    f_all,
-    t_all,
+    j_score=None,
+    f_singles=None,
+    t_singles=None,
+    f_all=None,
+    t_all=None,
     shared_keys=None,
     fixed_offset=0.20,
     keeps_param_count=True,
@@ -2133,16 +2174,33 @@ def evaluate_kpath_calibration(
     decision_threshold=0.15,
     reference_offset=None,
     is_frozen=None,
+    *,
+    rel_singles=None,
+    nec_singles=None,
+    rel_all=None,
+    nec_all=None,
 ):
-    """Evaluate K-pathway (K=4, K=6, etc.) calibration with control, fixed offset, pooled offset, and protocol (Table 10)."""
-    names = list(f_singles.keys())
-    rel_singles = {k: float(j_score - f_singles[k]) for k in names}
-    nec_singles = {k: float(j_score - t_singles[k]) for k in names}
-    rec_singles = {k: float(t_singles[k] - f_singles[k]) for k in names}
+    """Evaluate K-pathway (K=4, K=6, etc.) calibration with control, fixed offset, pooled offset, and protocol (Table 12).
 
-    rel_all = float(j_score - f_all)
-    nec_all = float(j_score - t_all)
-    rec_all = float(t_all - f_all)
+    Accepts either absolute arm scores (j_score, f_singles, t_singles, f_all, t_all) or
+    direct relative differences (rel_singles, nec_singles, rel_all, nec_all).
+    """
+    if rel_singles is not None and nec_singles is not None:
+        names = list(rel_singles.keys())
+        rel_singles = {k: float(rel_singles[k]) for k in names}
+        nec_singles = {k: float(nec_singles[k]) for k in names}
+        rec_singles = {k: float(rel_singles[k] - nec_singles[k]) for k in names}
+        rel_all = float(rel_all)
+        nec_all = float(nec_all)
+        rec_all = float(rel_all - nec_all)
+    else:
+        names = list(f_singles.keys())
+        rel_singles = {k: float(j_score - f_singles[k]) for k in names}
+        nec_singles = {k: float(j_score - t_singles[k]) for k in names}
+        rec_singles = {k: float(t_singles[k] - f_singles[k]) for k in names}
+        rel_all = float(j_score - f_all)
+        nec_all = float(j_score - t_all)
+        rec_all = float(t_all - f_all)
     ratio = (nec_all / rel_all) if abs(rel_all) > 1e-12 else 1.0
 
     protocol = check_calibration_protocol(
