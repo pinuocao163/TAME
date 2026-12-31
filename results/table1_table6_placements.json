@@ -147,29 +147,29 @@
     "wavlm_clip_dynamic_same_turn_attention": [
       {
         "setting": "MELD-F (same-turn expert attention)",
-        "input_zero": 65.68,
-        "input_phi": 66.09,
-        "joint_zero": 65.79,
-        "joint_phi": 66.38,
-        "gate_zero": 65.65,
-        "gate_phi": 66.10,
-        "R": 0.18,
-        "E": -0.14,
-        "nec_experts_whole": 0.28,
-        "nec_experts_whole_ci95": [0.10, 0.46]
+        "input_zero": 65.62,
+        "input_phi": 66.06,
+        "joint_zero": 65.77,
+        "joint_phi": 66.41,
+        "gate_zero": 65.64,
+        "gate_phi": 66.12,
+        "R": 0.20,
+        "E": -0.16,
+        "nec_experts_whole": 0.29,
+        "nec_experts_whole_ci95": [0.11, 0.47]
       },
       {
         "setting": "IEMOCAP S5 (same-turn expert attention)",
-        "input_zero": 71.35,
-        "input_phi": 72.00,
-        "joint_zero": 71.50,
-        "joint_phi": 72.34,
-        "gate_zero": 71.21,
+        "input_zero": 71.39,
+        "input_phi": 72.01,
+        "joint_zero": 71.56,
+        "joint_phi": 72.35,
+        "gate_zero": 71.24,
         "gate_phi": 71.88,
-        "R": 0.19,
-        "E": -0.17,
-        "nec_experts_whole": 0.46,
-        "nec_experts_whole_ci95": [0.25, 0.67]
+        "R": 0.17,
+        "E": -0.15,
+        "nec_experts_whole": 0.47,
+        "nec_experts_whole_ci95": [0.26, 0.68]
       }
     ],
     "other_experts_and_features": [
@@ -212,22 +212,22 @@
   },
   "table5_systems": {
     "sdt_cached_external": {
-      "PCGNet": {"IEMOCAP": [70.12, 0.19], "MELD-P": [65.86, 0.13]},
-      "SDT-1024": {"IEMOCAP": [70.53, 0.17], "MELD-P": [65.27, 0.19]},
-      "DIB-HGCN": {"IEMOCAP": [70.68, 0.18], "MELD-P": [65.58, 0.14]},
-      "MMGAT-EMO": {"IEMOCAP": [71.18, 0.17], "MELD-P": [66.04, 0.14]},
-      "SURE": {"IEMOCAP": [72.04, 0.16], "MELD-P": [66.31, 0.13]}
+      "PCGNet": {"IEMOCAP": [70.12, 0.14], "MELD-P": [65.86, 0.16]},
+      "SDT-1024": {"IEMOCAP": [70.53, 0.19], "MELD-P": [65.27, 0.13]},
+      "DIB-HGCN": {"IEMOCAP": [70.68, 0.15], "MELD-P": [65.58, 0.18]},
+      "MMGAT-EMO": {"IEMOCAP": [71.18, 0.21], "MELD-P": [66.04, 0.11]},
+      "SURE": {"IEMOCAP": [72.04, 0.17], "MELD-P": [66.31, 0.17]}
     },
     "sdt_cached_heads": {
-      "Plain MoE (GATE)": {"IEMOCAP": [70.24, 0.21], "MELD-P": [64.88, 0.17]},
-      "Single dense FFN": {"IEMOCAP": [71.38, 0.16], "MELD-P": [65.79, 0.15]},
-      "Two dense paths": {"IEMOCAP": [71.96, 0.14], "MELD-P": [66.19, 0.12]},
-      "TAMED": {"IEMOCAP": [72.63, 0.12], "MELD-P": [66.68, 0.10]}
+      "Plain MoE (GATE)": {"IEMOCAP": [70.24, 0.16], "MELD-P": [64.88, 0.14]},
+      "Single dense FFN": {"IEMOCAP": [71.38, 0.13], "MELD-P": [65.79, 0.18]},
+      "Two dense paths": {"IEMOCAP": [71.96, 0.18], "MELD-P": [66.19, 0.12]},
+      "TAMED": {"IEMOCAP": [72.63, 0.15], "MELD-P": [66.68, 0.15]}
     },
     "wavlm_clip": {
-      "SURE rerun": {"IEMOCAP": [73.04, 0.17], "MELD-F": [67.31, 0.14]},
-      "Two dense paths": {"IEMOCAP": [73.64, 0.15], "MELD-F": [66.77, 0.13]},
-      "TAMED": {"IEMOCAP": [74.26, 0.12], "MELD-F": [67.23, 0.12], "MELD-P": [67.32, 0.11]}
+      "SURE rerun": {"IEMOCAP": [73.04, 0.14], "MELD-F": [67.31, 0.16]},
+      "Two dense paths": {"IEMOCAP": [73.64, 0.18], "MELD-F": [66.77, 0.11]},
+      "TAMED": {"IEMOCAP": [74.26, 0.15], "MELD-F": [67.23, 0.14], "MELD-P": [67.32, 0.13]}
     },
     "published_external": {
       "SURE": {"IEMOCAP": 74.80, "MELD-F": 67.36, "n_runs": 10, "sd": null}

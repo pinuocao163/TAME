@@ -22,7 +22,7 @@
   {
     "name": "MELD-P cache (bias, K=2)",
     "group": "Bias, K=2",
-    "Rel_singles": {"router": 0.37, "experts": 0.19},
+    "Rel_singles": {"router": 0.39, "experts": 0.19},
     "Rec_singles": {"router": 0.17, "experts": 0.15},
     "Rec_all": 0.13,
     "keeps_param_count": true,
@@ -42,7 +42,7 @@
   {
     "name": "M3ED (bias, K=2)",
     "group": "Bias, K=2",
-    "Rel_singles": {"router": 0.57, "experts": 0.33},
+    "Rel_singles": {"router": 0.57, "experts": 0.34},
     "Rec_singles": {"router": 0.26, "experts": 0.24},
     "Rec_all": 0.28,
     "keeps_param_count": true,
@@ -140,7 +140,7 @@
     "Rec_all": 0.1,
     "keeps_param_count": true,
     "shared_upstream_source": true,
-    "Rel_singles": {"router": 0.37, "experts": 0.17}
+    "Rel_singles": {"router": 0.39, "experts": 0.17}
   },
   {
     "name": "EmoryNLP (bias, K=2)",
@@ -241,7 +241,7 @@
   {
     "name": "S5 (whole, add., context-free)",
     "group": "Whole, additive, context-free",
-    "Rel_singles": {"router": 0.74, "experts": 1.03},
+    "Rel_singles": {"router": 0.76, "experts": 1.03},
     "Rec_singles": {"router": 0.45, "experts": 0.58},
     "Rec_all": 0.42,
     "keeps_param_count": true,
@@ -340,5 +340,29 @@
     "keeps_param_count": false,
     "shared_upstream_source": true,
     "in_table15b": false
+  },
+  {
+    "name": "PubMed RCT (input sentences, RoBERTa-Large, K=4)",
+    "group": "Input sentences, K=4",
+    "summary_only": true,
+    "K": 4,
+    "probe_gap": 0.05,
+    "other_pathways_mean_error": 0.029,
+    "other_pathways_max_error": 0.04,
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "in_table15b": false,
+    "is_pretrained": true
+  },
+  {
+    "name": "PubMed RCT (decoder-only LM, Qwen2.5-1.5B, K=4)",
+    "group": "Decoder-only LM, K=4",
+    "Rel_singles": {"L1-7": 0.40, "L8-14": 0.66, "L15-21": 0.78, "L22-28": 0.45},
+    "Rec_singles": {"L1-7": 0.34, "L8-14": 0.38, "L15-21": 0.40, "L22-28": 0.33},
+    "Rec_all": 0.36,
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "in_table15b": false,
+    "is_pretrained": true
   }
 ]

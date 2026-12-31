@@ -10,7 +10,7 @@ This repository implements:
 
 - **TAMED** (*Topology-Aware Mixture of Experts for Dialogue*, Section 3 & Appendix A.1) and controlled alternatives: dynamic and additive expert conditioning, six alternative conditioning mechanisms (Appendix C.2), matched-budget single-path and two-path dense FFNs, plain MoE heads, single-stream backbones, and an independent **sparse top-2 MoE** over eight feed-forward experts.
 - **Controlled Context Placement (RQ1, Tables 1, 7, 8 & 9)**: separating router access ($R = G(\text{JOINT}) - G(\text{INPUT})$) from expert removal ($E = G(\text{GATE}) - G(\text{JOINT})$), along with speaker permutation, stop-gradient load balancing (`--sg-balance`), normalization policies, frozen attention, and context-free experts reading single utterances ($U_i^q$ or same-turn $j=i$ masked attention).
-- **Reliance vs. Necessity, Shared Recovery & Calibrated Ablation (RQ2 & RQ3, Tables 2–5 & 10–21, Figs. 3–6)**:
+- **Reliance vs. Necessity, Shared Recovery & Calibrated Ablation (RQ2 & RQ3, Tables 2–5 & 10–22, Figs. 3–6)**:
   - Fixed-weight ablation ($F_S$) vs. retrained evaluation ($T_S$) for bias removal ($h_\Phi \to h_0$) and whole-summary removal ($h = 0$).
   - Four accounts of recovery (**Takeover**, **Additive**, **Proportional**, **Shared**), redundancy $O = \mathrm{Nec}(ab) - \mathrm{Nec}(a) - \mathrm{Nec}(b)$ vs. $O_F$, ratio $\gamma = \mathrm{Rec}(ab)/[\mathrm{Rec}(a) + \mathrm{Rec}(b)]$, fixed-offset transfer ($0.20$), single-control calibration ($\hat{\eta} = \mathrm{Rec}(S_{\text{all}})$), and control+probe pooled offset comparison (Tables 10, 11 & 15b, Fig. 6).
   - Source and saturation controls: frozen or separate second-stage attention, layer-wise unfreezing of top `0 / 1 / 2 / 4 / 8 / 24` RoBERTa-Large layers on MELD-F ($K=4$; Table 13), orthogonal placebo perturbations at `0.5x / 1x / 2x` scale (`--placebo-scale`), pathway dropout during training (`--pathway-dropout`), and `50% / 150%` retraining budgets (`--epoch-scale`, Appendix A.4 & Table 10). Plain and pretrained Transformers outside ERC cover DailyDialog dialogue acts ($K=4$ attention biases), PubMed RCT 20k sentence roles ($K=4$ residual context routes, skip connections, attention heads, unmodified RoBERTa-Large neighboring-sentence input masking, and unmodified decoder-only Qwen2.5-1.5B four 7-layer attention groups `L1-7`..`L22-28`), and CoNLL-2003 NER ($K=8$ residual context routes on frozen RoBERTa-Large; Tables 4 & 20).
@@ -20,7 +20,7 @@ This repository implements:
   - Feature extraction from frozen Chinese RoBERTa-wwm-ext, WavLM-Large, and CLIP ViT-L/14, or from fine-tuned RoBERTa-Large and EmoBERTa (`scripts/extract_features.py`). The Qwen2.5-Omni-7B entry point supports Thinker feature extraction, frozen heads, and LoRA adaptation of `Q, K, V, O` (`scripts/train_omni.py`).
   - Paired and crossed whole-dialogue/seed bootstrap CIs (10,000 draws) accepting either `*_dialogues.pk` files or exported `confusion_matrices.json` directly, Bonferroni correction ($m = 4$, 98.75% CIs), non-inferiority testing ($\tau = 0.15$), TOST equivalence testing ($\pm 0.10$ at 90% CI; Tables 11b & 16), Table 11a reliability and keep/drop decision error, Table 5 protocol resampling (with adaptive band and gray-zone 5$\to$15-seed upgrade), and subset contrasts with class-proportion-matched reweighted confusion matrices (Appendix C.3).
 
-The probe tolerance (`0.08`) and smallest borderline band (`0.05`) were fixed on the validation scores of the seven core bias settings and held unchanged across all 33 screening settings in Table 15a (20 accepted and 13 rejected). Run `python scripts/verify_published.py` and `python scripts/replay_baselines.py` to audit all point summaries, cross-table consistency, validation-locked decisions (Tables 3 & 17), final designs (Table 18), label risks (Appendix D.3), stress tests (Table 21), and live PyTorch structural checks (Table 14) without GPU training. Recomputing the published dialogue-level confidence intervals, equivalence tests, and 10,000-draw resampling rates requires raw dialogue-level predictions from training runs. See [published results & provenance](results/README.md) and [artifact availability and export](supplement/README.md).
+The probe tolerance (`0.08`) and smallest borderline band (`0.05`) were fixed on the validation scores of the seven core bias settings and held unchanged across all 35 independent screening settings in Table 15a (22 accepted and 13 rejected; Table 13's four intermediate unfreezing depths are a single-model boundary sweep and are not double-counted). Run `python scripts/verify_published.py` and `python scripts/replay_baselines.py` to audit all point summaries, cross-table consistency, validation-locked decisions (Tables 3 & 17), final designs (Table 18), label risks (Appendix D.3), stress tests (Table 21), 21-threshold sweeps (Table 22), Proposition 2(iii) excess bounds ($\nu=0.03$), and live PyTorch structural checks (Table 14) without GPU training. Recomputing the published dialogue-level confidence intervals, equivalence tests, and 10,000-draw resampling rates requires raw dialogue-level predictions from training runs. See [published results & provenance](results/README.md) and [artifact availability and export](supplement/README.md).
 
 ## Methodology Summary
 
@@ -57,11 +57,11 @@ If running the unfrozen RoBERTa text-encoder controls (`--unfreeze-text-encoder`
 │   ├── table7_rq2_summary.json      # Table 10 (all 2-pathway settings incl. pooled & placebo, validation priors), Table 11a point errors, Fig. 6 offsets
 │   ├── table8_reliability_equivalence.json # Reported Table 11a decision errors and Table 11b 90% TOST equivalence intervals
 │   ├── table10_kpath_summary.json   # Table 12a-b relative costs (Rel/Nec) for frozen and unfrozen K>=4 models (plus Tables 2, 3, 17 replays)
-│   ├── table11_check_28_settings.json# Table 15a (all 33 screening settings) & Table 15b (offset sources beyond the probe on ERC & dialogue acts)
-│   ├── table12_table18_designs.json # Table 3, Table 12c validation costs & P(Nec>=0.15), Table 13 unfreezing, Tables 5 & 16-21 summaries
+│   ├── table11_check_28_settings.json# Table 15a (all 35 independent screening settings) & Table 15b (offset sources beyond the probe on ERC & dialogue acts)
+│   ├── table12_table18_designs.json # Table 3, Table 12c validation costs & P(Nec>=0.15), Table 13 unfreezing, Tables 5 & 16-22 summaries
 │   └── figures/                     # Published data figures: Figures 3-6 (relnec_large, recovery_large, calibration_costs, offsets_heatmap)
 ├── scripts/
-│   ├── verify_published.py          # One-command audit of all Tables 1-21 summaries, cross-table checks, live PyTorch structural checks (Table 14), and synthetic bootstrap self-test
+│   ├── verify_published.py          # One-command audit of all Tables 1-22 summaries, cross-table checks, live PyTorch structural checks (Table 14), and synthetic bootstrap self-test
 │   ├── paper_figures/               # Standalone scripts rendering paper Figures 3-6
 │   ├── train.py                     # Unified training, validation selection, fixed-weight ablation, skip/head pathways, placebo_scale, pathway_dropout, --eval-train-ce
 │   ├── train_pretrained_pubmed.py   # Unmodified RoBERTa-Large input masking and decoder-only Qwen2.5-1.5B layer-group context masking on PubMed RCT (Table 4 & App. D.4-D.5)
@@ -70,7 +70,7 @@ If running the unfrozen RoBERTa text-encoder controls (`--unfreeze-text-encoder`
 │   ├── train_omni.py                # Qwen2.5-Omni-7B Thinker extraction, frozen 8-expert/matched dense heads, and LoRA (Appendix B.1 & C.3)
 │   ├── run_experiments.py           # Experiment matrix & Algorithm 1 protocol runner (rq1, rq2, source, saturation, fourpath, fourpath_unfrozen, sixpath, new_corpora, dialogue_acts, pubmed_*, conll2003, rq3, sessions)
 │   ├── prepare_m3ed.py              # M3ED timestamp alignment (±0.10 s, 1 fps) and 38/7/11 series-disjoint splits
-│   ├── replay_baselines.py          # Replays of Table 3, Table 17, 33-setting tolerance sweep, App. D.3 label risks, Table 21 stress test, Table 18 costs, variance shares, pooled CIs, App. A.4 additive check (no training)
+│   ├── replay_baselines.py          # Replays of Tables 3, 17 & 22, 35-setting tolerance sweep, App. D.3 label risks, Table 21 stress test, Prop. 2(iii), Table 18 costs, variance shares, pooled CIs, App. A.4 additive check (no training)
 │   ├── plot_figures.py              # Generates paper Figures 3-6 (from published sources or fresh run JSONs)
 │   ├── run_iemocap.sh               # 5-seed IEMOCAP S5 runner (TAMED GATE)
 │   ├── run_meld.sh                  # 5-seed MELD-F runner (TAMED GATE)
@@ -210,7 +210,7 @@ python scripts/evaluate.py structural-check \
 # Validation-split probe selection & accept/reject with frozen test-split evaluation
 python scripts/evaluate.py val-frozen-protocol --input-json val_test_split_protocol.json
 
-# Table 15a (all 33 settings + tolerance sweep 0.06/0.07/0.08/0.10) & Table 15b (offset sources on ERC & dialogue acts)
+# Table 15a (all 35 settings + tolerance sweep 0.06/0.07/0.08/0.10) & Table 15b (offset sources on ERC & dialogue acts)
 python scripts/evaluate.py protocol-check --input-json results/table11_check_28_settings.json
 
 # Subset contrasts (emotion shifts vs. stable; speaker switches vs. same) + class-matched CIs (Appendix C.3)

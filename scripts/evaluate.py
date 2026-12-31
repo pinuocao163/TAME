@@ -803,6 +803,8 @@ def cmd_design_summary(args):
         'table4_input_masking_reported': data.get('table23_additional_checks', {}).get('roberta_unmodified_pubmed_rct_top2'),
         'table18_protocol_resampling_reported': data.get('table18_protocol_resampling_reported'),
         'table3_frozen_validation_locked_reported': data.get('table3_frozen_validation_locked_reported'),
+        'table22_thresholds_reported': data.get('table23_additional_checks', {}).get('table22_thresholds_reported'),
+        'proposition2_excess_over_probe_reported': data.get('table23_additional_checks', {}).get('proposition2_excess_over_probe'),
         'validation_locked_reported': data['validation_locked'],
         'table12_validation_locked_reported': data.get('table12_validation_locked_reported'),
         'validation_locked_rounded_replay': {

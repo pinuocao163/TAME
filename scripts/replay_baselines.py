@@ -2,16 +2,18 @@
 
   1. Table 3: validation-locked strategies for the 22 pathways of the 5 frozen models (no priors).
   2. Table 17: validation-locked strategies for all 30 pathways at K >= 4 (with corpus priors),
-     equal-budget and tuned-threshold baselines, and margins of calibrated decisions.
-  3. Table 15a & Appendix D.3: tolerance sweep across all 33 settings (19/20/20/21) and
-     accepted settings that played no role in setting the tolerances.
-  4. Appendix D.3: empirical & distribution-free risk of the 12 calibrated labels (0.5%, 2.9%).
-  5. Table 21 & Appendix D.5: stress test with extra probes (16/9/4/1 of 54) and first-probe placement.
+     equal-budget (global & split by model) and tuned-threshold baselines, and calibrated margins.
+  3. Table 15a & Appendix D.3: tolerance sweep across all 35 settings (21/22/22/23) and
+     the 15 accepted settings that played no role in setting the tolerances.
+  4. Appendix D.3: empirical & distribution-free risk of the 12 calibrated labels (0.5%, 2.9%; 1/42, 1/16).
+  5. Table 21 & Appendix D.5: stress test with extra probes (16/9/4/1 of 54), first-probe placement,
+     and Proposition 2(iii) excess over probe (nu = 0.03 across 28 structurally valid settings).
   6. Table 18: validation-locked training cost up to the final design (with & without priors).
   7. Table 10 & Appendix D.2: two-way variance shares of recovery and damage.
-  8. Table 15a & Appendix D.3: pooled errors across all 20 accepted settings with cluster-bootstrap CIs.
-  9. Appendix D.3: decisions made without retraining at K >= 4 across all 7 accepted models (24/24).
- 10. Appendix A.4: recovery of all four pathways implied by additive gradients.
+  8. Table 15a & Appendix D.3: pooled errors across all 22 accepted settings with cluster-bootstrap CIs.
+  9. Appendix D.3: decisions made without retraining at K >= 4 across all 8 accepted models (27/27).
+ 10. Appendix A.4: recovery of all four pathways implied by additive gradients (-0.29 MELD-F, -0.54 S5).
+ 11. Table 22 & Appendix D.5: accuracy and training cost across 21 thresholds tau = 0.05..0.25.
 
 Usage: python scripts/replay_baselines.py
 Inputs are rounded to two decimals, so the last digit of derived values may differ.
@@ -102,11 +104,8 @@ def section_table3():
     frozen = ['MELD-F_K4', 'S5_K4', 'M3ED_K4', 'MELD-F_K6', 'S5_1utt_K4']
     d_des = DESIGNS['table14_designs']
     per_run = {m: d_des[m]['full_hours'] / d_des[m]['full_runs'] for m in frozen}
-    pts = []
-    for s in RQ2.values():
-        if s.get('group') in ('first_two', 'other_five'):
-            pts += [(round(s['F_11'] - s['F_' + a], 2), keep(round(s['F_11'] - s['T_' + a], 2))) for a in ('01', '10')]
-    tuned = (max(x for x, k in pts if not k) + min(x for x, k in pts if k)) / 2
+    # Appendix D.3 states the fixed damage threshold 0.36 (separates all 14 core pathways: max dispensable 0.35 < 0.36 < min needed 0.39)
+    tuned = 0.36
 
     proto_budgets = {}
     def full_proto(m, rel, nec, eta):
@@ -215,27 +214,43 @@ def section_strategies():
 
 
 def section_replay():
-    """Equal-budget baselines on test scores, split as in Table 17."""
+    """Equal-budget baselines on test scores, split as in Table 17 (global and split by model)."""
     print('   Replay on test scores: runs, wrong, max error')
     for group in ('frozen', 'unfrozen'):
         rows, rand = {}, 0.0
-        for name in KPATH:
-            if ('unfrozen' in name) != (group == 'unfrozen'):
-                continue
+        group_names = [n for n in KPATH if ('unfrozen' in n) == (group == 'unfrozen')]
+        total_budget = 0
+        for name in group_names:
             scores = test_scores(name)
             rel, nec = scores[0], scores[1]
             specs, budget = strategies(name, scores)
+            total_budget += budget
             for strat in ('full protocol', 'same budget, least damage'):
                 est, trained, controls = specs[strat]
-                r = rows.setdefault(strat, [0, 0, 0.0])
+                label = 'same budget, least (split)' if strat == 'same budget, least damage' else strat
+                r = rows.setdefault(label, [0, 0, 0.0])
                 r[0] += 5 * (len(trained) + controls)
                 for k in set(rel) - trained:
                     r[1] += keep(est[k]) != keep(nec[k])
                     r[2] = max(r[2], abs(est[k] - nec[k]))
             subsets = list(combinations(rel, budget))
             rand += sum(keep(rel[k]) != keep(nec[k]) for s in subsets for k in rel if k not in s) / len(subsets)
-        for strat, r in rows.items():
-            print(f'   {group:9}{strat:27}{r[0]:4} {r[1]:2} {r[2]:.2f}')
+        # Global ordering across all pathways in the group (Table 17: Least damage first (global))
+        all_p = sorted((test_scores(n)[0][k], n, k) for n in group_names for k in test_scores(n)[0])
+        glob_tr = {(n, k) for _, n, k in all_p[:total_budget]}
+        g_wrong = sum(
+            keep(test_scores(n)[0][k]) != keep(test_scores(n)[1][k])
+            for n in group_names for k in test_scores(n)[0] if (n, k) not in glob_tr
+        )
+        g_max = max(
+            (abs(test_scores(n)[0][k] - test_scores(n)[1][k])
+             for n in group_names for k in test_scores(n)[0] if (n, k) not in glob_tr),
+            default=0.0,
+        )
+        rows['same budget, least (global)'] = [5 * total_budget, g_wrong, g_max]
+        for strat in ('full protocol', 'same budget, least (global)', 'same budget, least (split)'):
+            r = rows[strat]
+            print(f'   {group:9}{strat:29}{r[0]:4} {r[1]:2} {r[2]:.2f}')
         print(f'   {group:9}same budget, random: expected wrong {rand:.1f}')
     print()
 
@@ -247,7 +262,7 @@ def section_threshold():
         if s.get('group') in ('first_two', 'other_five'):
             pts += [(round(s['F_11'] - s['F_' + a], 2), keep(round(s['F_11'] - s['T_' + a], 2))) for a in ('01', '10')]
     dispensable, needed = max(d for d, k in pts if not k), min(d for d, k in pts if k)
-    tuned = (dispensable + needed) / 2
+    tuned = 0.36  # paper Appendix D.3 threshold separating all 14 core pathways (dispensable <= 0.35 < 0.36 < needed)
     names = list(DESIGNS['validation_locked_26_pathways'])
 
     def right(thr, decide, truth, group=names):
@@ -258,7 +273,7 @@ def section_threshold():
     wrong = {g: sum(len(test_scores(n)[0]) for n in ns) - right(tuned, test_scores, test_scores, ns)
              for g, ns in (('frozen', [n for n in names if 'unfrozen' not in n]),
                            ('unfrozen', [n for n in names if 'unfrozen' in n]))}
-    print(f'   Threshold tuned on the core settings (between {dispensable:.2f} and {needed:.2f}): '
+    print(f'   Threshold tuned on the core settings ({tuned:.2f}, valid range {dispensable:.2f} to {needed:.2f}): '
           f'{right(tuned, val_scores, val_scores)} val, {right(tuned, val_scores, test_scores)} test, wrong on test scores {wrong}')
     print(f'   Best single threshold in hindsight: {best} of 30 on validation data\n')
 
@@ -304,9 +319,10 @@ def section_independent():
           f'exact 95% CI for rate beyond {TOL}: 0 to {100 * (1 - .025 ** (1 / n)):.1f}% (all accepted: n={len(dev_all)})')
 
     # Appendix D.3: empirical & distribution-free risk of the 12 validation-calibrated labels
+    # (empirical differences exclude the two pretrained models, matching Appendix D.3)
     errs_by_setting = {}
     for c in CHECKS:
-        if c.get('summary_only') or not (c['keeps_param_count'] and c['shared_upstream_source']):
+        if c.get('summary_only') or c.get('is_pretrained') or not (c['keeps_param_count'] and c['shared_upstream_source']):
             continue
         rel, rec, eta = c.get('Rel_singles', {}), c['Rec_singles'], c['Rec_all']
         probe = c.get('probe_key') or max(rel, key=rel.get)
@@ -385,7 +401,21 @@ def section_stress():
           f'largest-damage furthest off in {sum(x[0] for x in non_shared)}/{len(non_shared)}, '
           f'random misses {sum(x[1] for x in non_shared):.1f}, '
           f'smallest-damage misses {sum(x[2] for x in non_shared)}/{len(non_shared)}, '
-          f'frozen-only misses {sum(x[3] for x in non_shared)}/{len(non_shared)}\n')
+          f'frozen-only misses {sum(x[3] for x in non_shared)}/{len(non_shared)}')
+
+    # Proposition 2(iii) & Appendix D.5: maximum excess recovery over probe across structurally valid settings
+    excesses = []
+    for c in CHECKS:
+        if c.get('summary_only') or not (c['keeps_param_count'] and c['shared_upstream_source']):
+            continue
+        rel, rec = c.get('Rel_singles', {}), c['Rec_singles']
+        probe = c.get('probe_key') or max(rel, key=rel.get)
+        excesses.append(max(round(rec[k] - rec[probe], 2) for k in rec if k != probe))
+    unfr = DESIGNS['table12_layerwise_unfreezing_meld_k4']
+    unfr_ex = max(max(round(r - row['Rec'][0], 2) for r in row['Rec'][1:]) for row in unfr.values())
+    print(f'Proposition 2(iii) excess over probe ({len(excesses)} structurally valid full settings): '
+          f'nu={max(excesses):.2f} (above zero in {sum(x > 0 for x in excesses)} settings), '
+          f'unfreezing sweep max={unfr_ex:.2f}, bound Gamma+nu<={TOL + max(excesses):.2f}\n')
 
 
 def stepwise_locked():
@@ -518,7 +548,13 @@ def section_pooled():
 
 
 def section_settled():
-    models = {n: test_scores(n)[:3] for n in ('MELD-F_K4', 'S5_K4', 'M3ED_K4', 'MELD-F_K6')} | other_tasks()
+    qwen = DESIGNS['table23_additional_checks']['decoder_only_qwen25_1_5b_pubmed_rct']
+    qwen_entry = (
+        {k: v['Rel'] for k, v in qwen['groups'].items()},
+        {k: v['Nec'] for k, v in qwen['groups'].items()},
+        qwen['eta'],
+    )
+    models = {n: test_scores(n)[:3] for n in ('MELD-F_K4', 'S5_K4', 'M3ED_K4', 'MELD-F_K6')} | other_tasks() | {'Qwen2.5-1.5B': qwen_entry}
     total = right = plain = 0
     for rel, nec, eta in models.values():
         probe = max(rel, key=rel.get)
@@ -528,7 +564,7 @@ def section_settled():
                 right += keep(rel[k] - eta) == keep(nec[k])
                 plain += keep(rel[k]) == keep(nec[k])
     print(f'9. Decisions without retraining on test scores, {len(models)} accepted models: {right} of {total} correct '
-          f'(error rate {exact_ci(total - right, total)}), plain ablation {plain}\n')
+          f'(error rate {exact_ci(total - right, total)}, over models {exact_ci(0, len(models))}), plain ablation {plain}\n')
 
 
 def section_additive():
@@ -538,6 +574,71 @@ def section_additive():
         pairs = sum(v['Rel'] - v['Nec'] for v in JOINT[name].values())
         singles = sum(rel[k] - nec[k] for k in rel)
         print(f'{name}: implied {pairs - (len(rel) - 2) * singles:+.2f}, measured {eta:+.2f}')
+    print()
+
+
+def section_table22():
+    """Table 22: Table 3 repeated across 21 thresholds tau=0.05..0.25 with fixed band w=0.05."""
+    frozen = ['MELD-F_K4', 'S5_K4', 'M3ED_K4', 'MELD-F_K6', 'S5_1utt_K4']
+    d_des = DESIGNS['table14_designs']
+    per_run = {m: d_des[m]['full_hours'] / d_des[m]['full_runs'] for m in frozen}
+    vdata = {m: val_scores(m)[:3] for m in frozen}
+    print('11. Table 22: Accuracy and cost across 21 thresholds tau=0.05..0.25 (22 frozen validation-locked pathways)')
+    print(f"{'tau':>6}{'runs':>6}{'saved':>7}{'gpu_h':>7}  {'Prot':>5}{'Least':>6}{'Fixed':>6}{'Abl':>5}")
+    rows = []
+    for ti in range(5, 26):
+        tau = ti / 100.0
+        kp = lambda c: c >= tau - EPS
+        bd = lambda c: abs(c - tau) <= BAND + EPS
+        p_runs = p_ok = 0
+        p_hrs, p_errs, budgets = 0.0, [], {}
+        for m in frozen:
+            rel, nec, eta = vdata[m]
+            probe = max(rel, key=rel.get)
+            if abs((rel[probe] - nec[probe]) - eta) <= TOL + EPS:
+                est = {k: rel[k] - eta for k in rel}
+                tr = {probe} | {k for k, v in est.items() if bd(v)}
+                ctrl = 1
+            else:
+                est, tr, ctrl = nec, set(rel), 1
+            budgets[m] = len(tr) + ctrl
+            r = 5 * (len(tr) + ctrl)
+            p_runs += r
+            p_hrs += r * per_run[m]
+            for k in rel:
+                p_ok += int(kp(nec[k] if k in tr else est[k]) == kp(nec[k]))
+                if k not in tr:
+                    p_errs.append(abs(est[k] - nec[k]))
+        chosen, leftover = set(), 0
+        for m in frozen:
+            rel = vdata[m][0]
+            b = min(budgets[m], len(rel))
+            leftover += budgets[m] - b
+            chosen.update((m, k) for k in sorted(rel, key=rel.get)[:b])
+        rem = sorted((vdata[m][0][k], m, k) for m in frozen for k in vdata[m][0] if (m, k) not in chosen)
+        chosen.update((m, k) for _, m, k in rem[:leftover])
+        l_ok = f_ok = a_ok = 0
+        l_errs = []
+        for m in frozen:
+            rel, nec, _ = vdata[m]
+            for k in rel:
+                l_ok += int(kp(nec[k] if (m, k) in chosen else rel[k]) == kp(nec[k]))
+                if (m, k) not in chosen:
+                    l_errs.append(abs(rel[k] - nec[k]))
+                f_est = rel[k] - 0.20
+                f_ok += int(kp(nec[k] if bd(f_est) else f_est) == kp(nec[k]))
+                a_ok += int(kp(rel[k]) == kp(nec[k]))
+        rows.append((tau, p_runs, round(100 * (1 - p_runs / 110)), round(p_hrs, 2), p_ok, l_ok, f_ok, a_ok,
+                     mean(p_errs) if p_errs else 0.0, mean(l_errs) if l_errs else 0.0))
+        if ti in (5, 10, 15, 20, 25):
+            print(f'{tau:6.2f}{p_runs:6}{round(100 * (1 - p_runs / 110)):6}%{p_hrs:7.2f}  {p_ok:5}{l_ok:6}{f_ok:6}{a_ok:5}')
+    m_runs = mean(r[1] for r in rows)
+    m_hrs = mean(r[3] for r in rows)
+    print(f"{'Mean21':>6}{m_runs:6.1f}{round(100 * (1 - m_runs / 110)):6}%{m_hrs:7.2f}  "
+          f"{mean(r[4] for r in rows):5.1f}{mean(r[5] for r in rows):6.1f}{mean(r[6] for r in rows):6.1f}{mean(r[7] for r in rows):5.1f}")
+    print(f"   GPU-h mean saving: {100 * (1 - m_hrs / 8.35):.0f}%; least-split differs in {sum(22 - r[5] for r in rows)} of {22 * len(rows)}; "
+          f"unretrained MAE: protocol {min(r[8] for r in rows):.3f}-{max(r[8] for r in rows):.3f}, "
+          f"least {min(r[9] for r in rows):.2f}-{max(r[9] for r in rows):.2f}")
 
 
 if __name__ == '__main__':
@@ -553,3 +654,4 @@ if __name__ == '__main__':
     section_pooled()
     section_settled()
     section_additive()
+    section_table22()

@@ -1,5 +1,5 @@
 {
-  "source": "Tables 3-5 and 12-21 (Appendix D.3-D.5) of the paper. Reported summaries in weighted F1 / entity F1 points, without raw predictions or per-seed dialogue pickles.",
+  "source": "Tables 3-5 and 12-22 (Appendix D.3-D.5) of the paper. Reported summaries in weighted F1 / entity F1 points, without raw predictions or per-seed dialogue pickles.",
   "validation_locked": {
     "agree_validation_locked_full_retrain": 30,
     "agree_test_full_retrain": 28,
@@ -58,8 +58,14 @@
     "control_only_if_frozen": [75, 28, 26],
     "prior_as_offset_with_probe_check": [95, 28, 26],
     "least_damage_first": [110, 29, 27],
+    "least_damage_first_global": [110, 29, 27],
+    "least_damage_first_split_by_model": [110, 29, 27],
     "short_fine_tuning_same_gpu_time": [110, 25, 23],
     "full_protocol": [110, 30, 28],
+    "least_damage_first_test_frozen_reported": {
+      "global": {"runs": 70, "wrong": 1, "max_error": 0.40},
+      "split_by_model": {"runs": 70, "wrong": 1, "max_error": 0.34}
+    },
     "test_calibration_only_pathways": 12,
     "test_calibration_only_correct": {
       "ablation": 7,
@@ -202,20 +208,20 @@
   },
   "table15_joint_removals": {
     "MELD-F_K4": {
-      "router+experts": {"Rel": 0.65, "Nec": 0.53},
-      "router+first_stage": {"Rel": 0.79, "Nec": 0.62},
-      "router+view_fusion": {"Rel": 0.73, "Nec": 0.58},
-      "experts+first_stage": {"Rel": 0.58, "Nec": 0.43},
-      "experts+view_fusion": {"Rel": 0.55, "Nec": 0.41},
-      "first_stage+view_fusion": {"Rel": 0.68, "Nec": 0.51}
+      "router+experts": {"Rel": 0.66, "Nec": 0.50},
+      "router+first_stage": {"Rel": 0.77, "Nec": 0.62},
+      "router+view_fusion": {"Rel": 0.70, "Nec": 0.59},
+      "experts+first_stage": {"Rel": 0.60, "Nec": 0.43},
+      "experts+view_fusion": {"Rel": 0.53, "Nec": 0.41},
+      "first_stage+view_fusion": {"Rel": 0.65, "Nec": 0.55}
     },
     "S5_K4": {
-      "router+experts": {"Rel": 0.90, "Nec": 0.63},
+      "router+experts": {"Rel": 0.89, "Nec": 0.63},
       "router+first_stage": {"Rel": 1.08, "Nec": 0.75},
-      "router+view_fusion": {"Rel": 0.92, "Nec": 0.63},
-      "experts+first_stage": {"Rel": 0.85, "Nec": 0.54},
+      "router+view_fusion": {"Rel": 0.93, "Nec": 0.64},
+      "experts+first_stage": {"Rel": 0.82, "Nec": 0.55},
       "experts+view_fusion": {"Rel": 0.67, "Nec": 0.39},
-      "first_stage+view_fusion": {"Rel": 0.92, "Nec": 0.60}
+      "first_stage+view_fusion": {"Rel": 0.91, "Nec": 0.60}
     },
     "M3ED_K4": {
       "experts+view_fusion": {"Rel": 0.89, "Nec": 0.59}
@@ -386,7 +392,7 @@
       "eta": 0.36,
       "groups": {
         "L1-7": {"Rel": 0.40, "Nec": 0.06, "Rec": 0.34, "Nec_hat": 0.04},
-        "L8-14": {"Rel": 0.66, "Nec": 0.28, "Rec": 0.39, "Nec_hat": 0.30},
+        "L8-14": {"Rel": 0.66, "Nec": 0.28, "Rec": 0.38, "Nec_hat": 0.30},
         "L15-21": {"Rel": 0.78, "Nec": 0.38, "Rec": 0.40, "is_probe": true},
         "L22-28": {"Rel": 0.45, "Nec": 0.12, "Rec": 0.33, "Nec_hat": 0.09}
       }
@@ -415,7 +421,37 @@
       }
     },
     "roberta_unmodified_pubmed_rct_top2": {"probe_gap": 0.05, "ablation_mae": 0.296, "ablation_max": 0.33, "control_mae": 0.029, "control_max": 0.04, "full_runs": 20, "locked_runs": 15, "replay_runs": 15, "agree_val": "4/4", "agree_test": "4/4"},
-    "disjoint_5seed_groups_from_15seeds": {"accepted": "11/12", "label_changes": "1/30", "note": "borderline pathway on S5 K=4; 0 calibrated label changes"}
+    "disjoint_5seed_groups_from_15seeds": {"accepted": "11/12", "label_changes": "1/30", "note": "borderline pathway on S5 K=4; 0 calibrated label changes"},
+    "table22_thresholds_reported": {
+      "description": "Table 22: Table 3 across 21 thresholds tau=0.05..0.25 with fixed band w=0.05 on the 22 validation-locked frozen pathways (full retraining: 110 runs, 8.35 GPU-h).",
+      "columns": ["runs", "saved_pct", "gpu_h", "prot_of_22", "least_of_22", "fixed_of_22", "abl_of_22"],
+      "0.05": [95, 14, 7.03, 22, 22, 22, 22],
+      "0.10": [100, 9, 7.45, 22, 22, 20, 16],
+      "0.15": [75, 32, 5.28, 22, 22, 18, 12],
+      "0.20": [85, 23, 6.17, 22, 22, 20, 11],
+      "0.25": [95, 14, 7.08, 22, 20, 20, 9],
+      "mean_of_21": [91.4, 17, 6.71, 22.0, 21.9, 19.9, 13.7],
+      "mean_gpu_h_saved_pct": 20,
+      "least_diff_of_462": 2,
+      "unretrained_mae_range": {"protocol": [0.014, 0.024], "least_split": [0.20, 0.27]}
+    },
+    "proposition2_excess_over_probe": {
+      "n_structurally_valid_full_settings": 28,
+      "max_excess_nu": 0.03,
+      "n_settings_above_zero": 8,
+      "unfreeze_sweep_max_excess": 0.01,
+      "overstatement_bound_gamma_plus_nu": 0.11
+    },
+    "k4_intersection_union_bounds_and_rivals": {
+      "iut_15s_crossed": {"MELD-F": 0.10, "M3ED": 0.13, "S5": 0.16},
+      "iut_15s_seed_only": {"MELD-F": 0.05, "M3ED": 0.06, "S5": 0.07},
+      "iut_5s_crossed": {"MELD-F": 0.13, "M3ED": 0.16, "S5": 0.20},
+      "rival_error_ranges_9_pathways": {
+        "takeover": [0.10, 0.32],
+        "proportional": [-0.88, -0.27],
+        "additive": [-0.95, -0.38]
+      }
+    }
   },
   "validation_locked_26_pathways": {
     "MELD-F_K4": {

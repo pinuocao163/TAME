@@ -76,6 +76,13 @@ def check_kpath_schema_and_provenance():
     rq2 = _load('table7_rq2_summary.json')
     placements = _load('table1_table6_placements.json')
 
+    # Verify Table 7 updated SDs & Table 8 updated j=i mask entries
+    assert placements['table5_systems']['wavlm_clip']['TAMED']['IEMOCAP'] == [74.26, 0.15]
+    assert placements['table5_systems']['sdt_cached_external']['PCGNet']['IEMOCAP'] == [70.12, 0.14]
+    st_rows = placements['table1_and_table6_placements']['wavlm_clip_dynamic_same_turn_attention']
+    assert st_rows[0]['nec_experts_whole'] == 0.29 and st_rows[0]['nec_experts_whole_ci95'] == [0.11, 0.47]
+    assert st_rows[1]['nec_experts_whole'] == 0.47 and st_rows[1]['nec_experts_whole_ci95'] == [0.26, 0.68]
+
     # Verify Table 9 cross-corpus correlation r = 0.96
     t9 = placements['table9_interaction']
     assert len(t9['cross_corpus']) == 14 and len(t9['other_splits_and_visual']) == 5
@@ -214,7 +221,7 @@ def check_summary_replays():
     assert band['bands']['0.03']['control_correct_pct'] == 100.0
     assert band['bands']['0.05']['control_correct_pct'] == 100.0
 
-    # Table 15a-b check suite: all 33 settings (20 accepted, 13 rejected; tolerance sweep 19/20/20/21)
+    # Table 15a-b check suite: all 35 settings (22 accepted, 13 rejected; tolerance sweep 21/22/22/23)
     chk_args = argparse.Namespace(
         input_json=str(RES / 'table11_check_28_settings.json'),
         fixed_offset=0.20,
@@ -227,9 +234,9 @@ def check_summary_replays():
     per_set = chk['table11a_check']['per_setting']
     n_acc = sum(1 for r in per_set if r['protocol']['accepted'])
     n_rej = len(per_set) - n_acc
-    assert (len(per_set), n_acc, n_rej) == (33, 20, 13), f'Unexpected check counts: {(len(per_set), n_acc, n_rej)}'
+    assert (len(per_set), n_acc, n_rej) == (35, 22, 13), f'Unexpected check counts: {(len(per_set), n_acc, n_rej)}'
     sweep = chk['table11a_check']['threshold_sweep']
-    assert [sweep[t]['combined_accepted'] for t in ('0.06', '0.07', '0.08', '0.10')] == [19, 20, 20, 21]
+    assert [sweep[t]['combined_accepted'] for t in ('0.06', '0.07', '0.08', '0.10')] == [21, 22, 22, 23]
     kge4_acc = chk['table11b_offset_sources']['buckets']['k_ge_4_accepted']
     assert kge4_acc['n_other_pathways'] == 17
     assert _approx(kge4_acc['offsets']['control']['mae'], 0.021, 0.001)
@@ -283,6 +290,71 @@ def check_summary_replays():
     assert (t3_runs, round(t3_hrs, 2), t3_s_ok, t3_settled, round(float(np.mean(t3_errs)), 3), t3_val, t3_test) == (
         75, 5.28, 12, 12, 0.014, 22, 21
     ), f'Table 3 replay mismatch'
+    # Table 17: Least damage first (global max err 0.40 vs split by model max err 0.34) on frozen test scores
+    all_frz_t = sorted((kpath_raw[m]['Rel_singles'][k], m, k) for m in frozen_models for k in kpath_raw[m]['Rel_singles'])
+    glob_tr = {(m, k) for _, m, k in all_frz_t[:14]}
+    glob_max = max(abs(kpath_raw[m]['Rel_singles'][k] - kpath_raw[m]['Nec_singles'][k])
+                   for m in frozen_models for k in kpath_raw[m]['Rel_singles'] if (m, k) not in glob_tr)
+    assert _approx(glob_max, 0.40, 1e-6), f'Table 17 global least-damage max error mismatch: {glob_max}'
+
+    # Table 19 & Appendix A.4: joint-pair MAE (0.023, max 0.05) and additive-gradient implied values (-0.29, -0.54)
+    assert _approx(des['table15_k4_pair_mae'], 0.023, 0.001)
+    for m_name, expected_imp in (('MELD-F_K4', -0.29), ('S5_K4', -0.54)):
+        rel_s, nec_s, _, _, _, _ = extract_kpath_differences(kpath_raw[m_name])
+        pair_recs = [v['Rel'] - v['Nec'] for v in designs_raw['table15_joint_removals'][m_name].values()]
+        single_recs = [rel_s[k] - nec_s[k] for k in rel_s]
+        imp = additive_gradient_implied_all(single_recs, pair_recs)['implied_all']
+        assert _approx(imp, expected_imp, 1e-6), f'Appendix A.4 implied_all mismatch on {m_name}: {imp}'
+
+    # Table 22: 21-threshold sweep on validation-locked 22 frozen pathways
+    t22_runs, t22_prot_ok, t22_least_diff = [], 0, 0
+    for ti in range(5, 26):
+        tau_i = ti / 100.0
+        r_tot, budgets = 0, {}
+        for m in frozen_models:
+            v = designs_raw['validation_locked_26_pathways'][m]
+            rel_v, nec_v = v['Rel_val'], v['Nec_val']
+            eta_v = round(v['ctrl_Rel'] - v['ctrl_Nec'], 2)
+            probe_v = max(rel_v, key=rel_v.get)
+            acc_v = abs((rel_v[probe_v] - nec_v[probe_v]) - eta_v) <= 0.08 + 1e-9
+            est_v = {k: rel_v[k] - eta_v for k in rel_v} if acc_v else nec_v
+            tr_v = ({probe_v} | {k for k, c in est_v.items() if abs(c - tau_i) <= 0.05 + 1e-9}) if acc_v else set(rel_v)
+            budgets[m] = len(tr_v) + 1
+            r_tot += 5 * budgets[m]
+            t22_prot_ok += sum((nec_v[k] if k in tr_v else est_v[k]) >= tau_i - 1e-9 == (nec_v[k] >= tau_i - 1e-9)
+                               if False else (((nec_v[k] if k in tr_v else est_v[k]) >= tau_i - 1e-9) == (nec_v[k] >= tau_i - 1e-9))
+                               for k in rel_v)
+        chosen, leftover = set(), 0
+        for m in frozen_models:
+            rel_v = designs_raw['validation_locked_26_pathways'][m]['Rel_val']
+            b = min(budgets[m], len(rel_v))
+            leftover += budgets[m] - b
+            chosen.update((m, k) for k in sorted(rel_v, key=rel_v.get)[:b])
+        rem = sorted((designs_raw['validation_locked_26_pathways'][m]['Rel_val'][k], m, k)
+                     for m in frozen_models for k in designs_raw['validation_locked_26_pathways'][m]['Rel_val']
+                     if (m, k) not in chosen)
+        chosen.update((m, k) for _, m, k in rem[:leftover])
+        for m in frozen_models:
+            v = designs_raw['validation_locked_26_pathways'][m]
+            for k in v['Rel_val']:
+                pred_l = (v['Nec_val'][k] if (m, k) in chosen else v['Rel_val'][k]) >= tau_i - 1e-9
+                t22_least_diff += int(pred_l != (v['Nec_val'][k] >= tau_i - 1e-9))
+        t22_runs.append(r_tot)
+    assert t22_prot_ok == 22 * 21 and t22_least_diff == 2
+    assert [t22_runs[i] for i in (0, 5, 10, 15, 20)] == [95, 100, 75, 85, 95]
+    assert _approx(float(np.mean(t22_runs)), 91.4, 0.1)
+
+    # Proposition 2(iii): max excess recovery over probe across 28 structurally valid settings = 0.03 (above zero in 8)
+    checks_raw = _load('table11_check_28_settings.json')
+    excesses = []
+    for c in checks_raw:
+        if c.get('summary_only') or not (c['keeps_param_count'] and c['shared_upstream_source']):
+            continue
+        rel_c, rec_c = c.get('Rel_singles', {}), c['Rec_singles']
+        p_c = c.get('probe_key') or max(rel_c, key=rel_c.get)
+        excesses.append(max(round(rec_c[k] - rec_c[p_c], 2) for k in rec_c if k != p_c))
+    assert (len(excesses), round(max(excesses), 2), sum(x > 0 for x in excesses)) == (28, 0.03, 8)
+
     assert des['table16_dialogue_acts']['design']['matches_published_designs']
     assert des['table16_dialogue_acts']['design']['matches_published_runs']
     assert des['table19_conll2003_ner_k8']['design']['matches_published_runs']
@@ -294,14 +366,19 @@ def check_summary_replays():
         'table12_ranking_pairs_accepted': '33/33',
         'fig6_four_path_n': fp_row['n'],
         'app_d3_band_294_decisions': {k: v['control_correct_pct'] for k, v in band['bands'].items()},
-        'table15a_check_33_settings': {'accepted': n_acc, 'rejected': n_rej,
+        'table15a_check_35_settings': {'accepted': n_acc, 'rejected': n_rej,
                                        'sweep_06_07_08_10': [sweep[t]['combined_accepted'] for t in ('0.06', '0.07', '0.08', '0.10')]},
         'table15b_kge4_control_mae_max': [
             round(kge4_acc['offsets']['control']['mae'], 3),
             round(kge4_acc['offsets']['control']['max_err'], 2),
         ],
-        'validation_locked_table17_full_protocol': {'agree_val': '30/30', 'agree_test': '28/30', 'runs': tot_runs},
+        'validation_locked_table17_full_protocol': {'agree_val': '30/30', 'agree_test': '28/30', 'runs': tot_runs,
+                                                    'least_global_max_err': round(glob_max, 2)},
         'table18_all_7_designs_match': True,
+        'table19_k4_pair_mae_and_a4_implied': {'pair_mae': round(des['table15_k4_pair_mae'], 3), 'MELD-F': -0.29, 'S5': -0.54},
+        'table22_21_thresholds': {'runs_05_10_15_20_25': [95, 100, 75, 85, 95], 'mean_runs': round(float(np.mean(t22_runs)), 1),
+                                  'prot_agree': '462/462', 'least_diff': '2/462'},
+        'prop2_iii_excess_over_probe': {'n_settings': len(excesses), 'nu': 0.03, 'n_above_zero': 8},
     }
 
 
@@ -573,8 +650,8 @@ def main():
         '5_paper_extensions_and_models': check_paper_extensions_and_models(),
         'verification_boundary': {
             'verified_without_gpu': [
-                'All Tables 1-5, 7-21 & Figures 3-6 point summaries, cross-corpus correlations, and decision replays',
-                'Cross-table consistency (Table 12 <-> Table 15, Table 8/10 <-> Table 15 additive provenance, Table 3 & Table 17 replays)',
+                'All Tables 1-5, 7-22 & Figures 3-6 point summaries, cross-corpus correlations, threshold sweeps, and decision replays',
+                'Cross-table consistency (Table 12 <-> Table 15 [35 settings], Table 8/10 <-> Table 15 additive provenance, Tables 3, 17, 19, 22 & Prop. 2(iii))',
                 'All 13 live PyTorch computational-graph structural checks covering every row of Table 14 (including skip connections, attention heads, RoBERTa input masks, and Qwen2.5-1.5B layer-group masks)',
                 'Live forward/ablation checks for skip connections, attention heads, placebo scale, pathway dropout, RoBERTa input masks, and Qwen2.5-1.5B layer-group causal masks',
                 'Algorithm 1 adaptive band w_k = max(0.05, s_hat_k), Step 4 gray-zone 5->15s check, and end-to-end bootstrap/TOST/resampling pipeline self-test',
