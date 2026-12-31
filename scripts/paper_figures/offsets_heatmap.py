@@ -1,4 +1,4 @@
-"""Figure 8 (Appendix): Annotated heatmap of single-pathway cost MAE
+"""Figure 6 (Appendix D.2): Annotated heatmap of single-pathway cost MAE
 (W-F1 points) across 8 removal types and 5 offset sources.
 Output: offsets_heatmap.pdf at exact ACL column width (3.03 in)."""
 from pathlib import Path

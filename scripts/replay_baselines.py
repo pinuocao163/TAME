@@ -1,14 +1,17 @@
 """Replays on the recorded aggregate scores (no training, standard library only).
 
-  1. Validation-locked strategies for the 30 pathways at K >= 4 (Tables 3 and 17), with the
-     equal-budget and tuned-threshold baselines and the margins of the calibrated decisions.
-  2. Accepted settings that played no role in setting the tolerances (Table 15a).
-  3. Stress test with one or more extra probes (Table 21).
-  4. Training cost with and without corpus priors (Table 18).
-  5. Share of the variance in recovery that the setting explains (Table 10).
-  6. Errors in all accepted settings, pooled over tasks, with cluster-bootstrap CIs (Table 15a).
-  7. Decisions made without retraining at K >= 4, over all tasks, on test scores.
-  8. Recovery of all pathways that additive gradients would imply (Appendix A.4).
+  1. Table 3: validation-locked strategies for the 22 pathways of the 5 frozen models (no priors).
+  2. Table 17: validation-locked strategies for all 30 pathways at K >= 4 (with corpus priors),
+     equal-budget and tuned-threshold baselines, and margins of calibrated decisions.
+  3. Table 15a & Appendix D.3: tolerance sweep across all 33 settings (19/20/20/21) and
+     accepted settings that played no role in setting the tolerances.
+  4. Appendix D.3: empirical & distribution-free risk of the 12 calibrated labels (0.5%, 2.9%).
+  5. Table 21 & Appendix D.5: stress test with extra probes (16/9/4/1 of 54) and first-probe placement.
+  6. Table 18: validation-locked training cost up to the final design (with & without priors).
+  7. Table 10 & Appendix D.2: two-way variance shares of recovery and damage.
+  8. Table 15a & Appendix D.3: pooled errors across all 20 accepted settings with cluster-bootstrap CIs.
+  9. Appendix D.3: decisions made without retraining at K >= 4 across all 7 accepted models (24/24).
+ 10. Appendix A.4: recovery of all four pathways implied by additive gradients.
 
 Usage: python scripts/replay_baselines.py
 Inputs are rounded to two decimals, so the last digit of derived values may differ.
@@ -94,6 +97,85 @@ def strategies(name, scores):
     return out, budget
 
 
+def section_table3():
+    """Table 3: 22 pathways of the 5 frozen-encoder models with K>=4, locked on validation data (no priors)."""
+    frozen = ['MELD-F_K4', 'S5_K4', 'M3ED_K4', 'MELD-F_K6', 'S5_1utt_K4']
+    d_des = DESIGNS['table14_designs']
+    per_run = {m: d_des[m]['full_hours'] / d_des[m]['full_runs'] for m in frozen}
+    pts = []
+    for s in RQ2.values():
+        if s.get('group') in ('first_two', 'other_five'):
+            pts += [(round(s['F_11'] - s['F_' + a], 2), keep(round(s['F_11'] - s['T_' + a], 2))) for a in ('01', '10')]
+    tuned = (max(x for x, k in pts if not k) + min(x for x, k in pts if k)) / 2
+
+    proto_budgets = {}
+    def full_proto(m, rel, nec, eta):
+        probe = max(rel, key=rel.get)
+        if abs((rel[probe] - nec[probe]) - eta) <= TOL + EPS:
+            est = {k: r - eta for k, r in rel.items()}
+            trained = {probe} | {k for k, v in est.items() if is_borderline(v)}
+            controls = 1
+        else:
+            est, trained, controls = nec, set(rel), 1
+        proto_budgets[m] = len(trained) + controls
+        return est, trained, controls
+
+    # Populate proto_budgets first for equal-budget split-by-model baseline.
+    for m in frozen:
+        full_proto(m, *val_scores(m)[:3])
+    all_p = sorted((val_scores(m)[0][k], m, k) for m in frozen for k in val_scores(m)[0])
+    chosen_global = {(m, k) for _, m, k in all_p[:15]}
+    chosen_split, leftover = set(), 0
+    for m in frozen:
+        rel = val_scores(m)[0]
+        b = min(proto_budgets[m], len(rel))
+        leftover += proto_budgets[m] - b
+        chosen_split.update((m, k) for k in sorted(rel, key=rel.get)[:b])
+    rem = sorted((val_scores(m)[0][k], m, k) for m in frozen for k in val_scores(m)[0] if (m, k) not in chosen_split)
+    chosen_split.update((m, k) for _, m, k in rem[:leftover])
+
+    plan_fns = [
+        ('Full retraining', lambda m, rel, nec, eta: (nec, set(rel), 0)),
+        ('Plain ablation', lambda m, rel, nec, eta: (rel, set(), 0)),
+        ('Tuned threshold', lambda m, rel, nec, eta: (None, set(), 0)),
+        ('Fixed offset 0.20', lambda m, rel, nec, eta: ({k: r - 0.20 for k, r in rel.items()},
+                                                        {k for k, r in rel.items() if is_borderline(r - 0.20)}, 0)),
+        ('Control, no check', lambda m, rel, nec, eta: ({k: r - eta for k, r in rel.items()},
+                                                        {k for k, r in rel.items() if is_borderline(r - eta)}, 1)),
+        ('Least damage first', lambda m, rel, nec, eta: (rel, {k for k in rel if (m, k) in chosen_global}, 0)),
+        ('  split by model', lambda m, rel, nec, eta: (rel, {k for k in rel if (m, k) in chosen_split}, 0)),
+        ('Full protocol', full_proto),
+    ]
+    print('1. Table 3: Validation-locked strategies, 22 frozen pathways (no corpus priors)')
+    print(f"{'strategy':22}{'runs':>5}{'gpu_h':>7}  {'w/o retrain':>11} {'err':>6} {'val':>4} {'test':>5}")
+    for label, fn in plan_fns:
+        runs = settled = s_ok = val_ok = test_ok = 0
+        hrs, errs = 0.0, []
+        for m in frozen:
+            rel, nec, eta, _ = val_scores(m)
+            nec_t = test_scores(m)[1]
+            est, trained, controls = fn(m, rel, nec, eta)
+            r = 5 * (len(trained) + controls)
+            runs += r
+            hrs += r * per_run[m]
+            for k in rel:
+                if label == 'Tuned threshold':
+                    pred = keep(rel[k] - tuned + TAU)
+                else:
+                    pred = keep(nec[k] if k in trained else est[k])
+                val_ok += pred == keep(nec[k])
+                test_ok += pred == keep(nec_t[k])
+                if k not in trained:
+                    settled += 1
+                    s_ok += pred == keep(nec[k])
+                    if est is not None:
+                        errs.append(abs(est[k] - nec[k]))
+        wo = f'{s_ok:2} of {settled:<2}' if settled else '   -   '
+        err_s = f'{mean(errs):.3f}' if errs else '  -  '
+        print(f'{label:22}{runs:5}{round(hrs, 2):7.2f}  {wo:>11} {err_s:>6} {val_ok:4} {test_ok:5}')
+    print()
+
+
 def section_strategies():
     names = list(DESIGNS['validation_locked_26_pathways'])
     rows, margins, random_val, random_test = {}, [], 0.0, 0.0
@@ -122,7 +204,7 @@ def section_strategies():
                 label = keep(val[1][k] if k in s else val[0][k])
                 random_val += (label == keep(val[1][k])) / len(subsets)
                 random_test += (label == keep(nec_test[k])) / len(subsets)
-    print('1. Validation-locked strategies, 30 pathways')
+    print('2. Table 17: Validation-locked strategies, 30 pathways (with corpus priors)')
     print(f"{'strategy':27}{'runs':>5}{'val':>5}{'test':>5}   settled: n, correct val/test, mean and max error")
     for strat, r in rows.items():
         err = f"{mean(r['err']):.3f} {max(r['err']):.2f}" if r['err'] else '-'
@@ -133,7 +215,7 @@ def section_strategies():
 
 
 def section_replay():
-    """Equal-budget baselines on test scores, split as in Table 14."""
+    """Equal-budget baselines on test scores, split as in Table 17."""
     print('   Replay on test scores: runs, wrong, max error')
     for group in ('frozen', 'unfrozen'):
         rows, rand = {}, 0.0
@@ -183,29 +265,80 @@ def section_threshold():
 
 def section_independent():
     tuned = {c['name'] for c in CHECKS if c['group'] == 'Bias, K=2'}
+    sweep = {}
+    for tol in (0.06, 0.07, 0.08, 0.10):
+        acc = 0
+        for c in CHECKS:
+            sp = c['keeps_param_count'] and c['shared_upstream_source']
+            if c.get('summary_only'):
+                gap = c['probe_gap']
+            else:
+                rel, rec, eta = c.get('Rel_singles', {}), c['Rec_singles'], c['Rec_all']
+                probe = c.get('probe_key') or max(rel, key=rel.get)
+                gap = abs(rec[probe] - eta)
+            acc += int(sp and gap <= tol + EPS)
+        sweep[f'{tol:.2f}'] = acc
+
     dev, n_set, dev_all = [], 0, []
     for c in CHECKS:
-        rel, rec, eta = c.get('Rel_singles', {}), c['Rec_singles'], c['Rec_all']
-        probe = c.get('probe_key') or max(rel, key=rel.get)
-        if not (c['keeps_param_count'] and c['shared_upstream_source']) or abs(rec[probe] - eta) > TOL + EPS:
+        if not (c['keeps_param_count'] and c['shared_upstream_source']):
             continue
-        d = [round(rec[k] - eta, 2) for k in rec if k != probe]
+        if c.get('summary_only'):
+            if c['probe_gap'] > TOL + EPS:
+                continue
+            d = [c['other_pathways_mean_error']] * (c['K'] - 1)
+        else:
+            rel, rec, eta = c.get('Rel_singles', {}), c['Rec_singles'], c['Rec_all']
+            probe = c.get('probe_key') or max(rel, key=rel.get)
+            if abs(rec[probe] - eta) > TOL + EPS:
+                continue
+            d = [round(rec[k] - eta, 2) for k in rec if k != probe]
         dev_all += d
         if c['name'] not in tuned:
             n_set += 1
             dev += d
     n = len(dev)
-    print('2. Accepted settings that did not set the tolerances')
-    print(f'{n_set} settings, {n} pathways beyond the probe; within 0.05: {sum(abs(x) <= .05 + EPS for x in dev)}, '
-          f'max {max(map(abs, dev)):.2f}, mean {mean(dev):+.3f}, mean abs. {mean(map(abs, dev)):.3f}')
-    print(f'exact 95% CI for the rate beyond {TOL}: 0 to {100 * (1 - .025 ** (1 / n)):.1f}%  (all accepted: n={len(dev_all)})\n')
+    print(f'3. Table 15a: All {len(CHECKS)} settings tolerance sweep -> accepted:', sweep)
+    print(f'   Accepted settings not used for tolerances: {n_set} settings, {n} pathways beyond the probe; '
+          f'max {max(map(abs, dev)):.2f}, mean abs. {mean(map(abs, dev)):.3f}; '
+          f'exact 95% CI for rate beyond {TOL}: 0 to {100 * (1 - .025 ** (1 / n)):.1f}% (all accepted: n={len(dev_all)})')
+
+    # Appendix D.3: empirical & distribution-free risk of the 12 validation-calibrated labels
+    errs_by_setting = {}
+    for c in CHECKS:
+        if c.get('summary_only') or not (c['keeps_param_count'] and c['shared_upstream_source']):
+            continue
+        rel, rec, eta = c.get('Rel_singles', {}), c['Rec_singles'], c['Rec_all']
+        probe = c.get('probe_key') or max(rel, key=rel.get)
+        if abs(rec[probe] - eta) <= TOL + EPS:
+            errs_by_setting[c['name']] = [round(rec[k] - eta, 2) for k in rec if k != probe]
+    name_map = {
+        'MELD-F_K4': 'MELD-F (bias, K=4)', 'S5_K4': 'S5 (bias, K=4)',
+        'M3ED_K4': 'M3ED (bias, K=4)', 'MELD-F_K6': 'MELD-F (bias, K=6)',
+    }
+    risk_parts = []
+    for scale in (1.0, 1.5, 2.0):
+        rates = []
+        for m, ck in name_map.items():
+            rel, _, eta, _ = val_scores(m)
+            probe = max(rel, key=rel.get)
+            other_errs = [e for s, es in errs_by_setting.items() if s != ck for e in es]
+            for k, r in rel.items():
+                if k == probe or is_borderline(round(r - eta, 2)):
+                    continue
+                chat = round(r - eta, 2)
+                flips = sum(keep(chat - scale * e) != keep(chat) for e in other_errs)
+                rates.append(100.0 * flips / len(other_errs))
+        risk_parts.append(f'{scale:g}x: mean {mean(rates):.1f}% (max {max(rates):.1f}%)')
+    print(f"4. Appendix D.3 calibrated label risk (12 labels): {', '.join(risk_parts)}; "
+          f"exchangeable bounds: 1/{n + 1}={100 / (n + 1):.1f}% (pathway), 1/{n_set + 1}={100 / (n_set + 1):.1f}% (setting)\n")
 
 
 JOINT = DESIGNS['table15_joint_removals']
 
 
 def section_stress():
-    print('3. Table 21 stress test on the seven accepted models')
+    print('5. Table 21 stress test on the seven accepted models & Appendix D.5 first-probe placement')
     models = [
         (test_scores(name)[:3], DESIGNS['table14_designs'][name]['protocol_drop'])
         for name in ('MELD-F_K4', 'S5_K4', 'M3ED_K4', 'MELD-F_K6')
@@ -234,7 +367,25 @@ def section_stress():
         runs = published['runs_by_extra_probes'].get(str(probes))
         print(f'{probes} extra probes: {errors} of {cases} wrong labels' + (f', {runs} reported runs' if runs else ''))
     print(f"full retraining: {published['full_retraining_runs']} reported runs")
-    print()
+
+    # Appendix D.5: first probe belongs at largest damage
+    non_shared = []
+    for c in CHECKS:
+        if c.get('summary_only') or not (c['keeps_param_count'] and c['shared_upstream_source']):
+            continue
+        rel, rec, eta = c.get('Rel_singles', {}), c['Rec_singles'], c['Rec_all']
+        gaps = {k: round(abs(rec[k] - eta), 2) for k in rec}
+        if max(gaps.values()) > TOL + EPS:
+            p_max = c.get('probe_key') or max(rel, key=rel.get)
+            p_min = min(rel, key=rel.get)
+            miss_rand = sum(g <= TOL + EPS for g in gaps.values()) / len(gaps)
+            non_shared.append((gaps[p_max] == max(gaps.values()), miss_rand, gaps[p_min] <= TOL + EPS,
+                               'unfrozen' not in c['name'].lower()))
+    print(f'first-probe placement ({len(non_shared)} structurally valid non-shared settings): '
+          f'largest-damage furthest off in {sum(x[0] for x in non_shared)}/{len(non_shared)}, '
+          f'random misses {sum(x[1] for x in non_shared):.1f}, '
+          f'smallest-damage misses {sum(x[2] for x in non_shared)}/{len(non_shared)}, '
+          f'frozen-only misses {sum(x[3] for x in non_shared)}/{len(non_shared)}\n')
 
 
 def stepwise_locked():
@@ -256,7 +407,7 @@ def stepwise_locked():
 
 
 def section_cost():
-    print('4. Validation-locked cost up to the final design')
+    print('6. Validation-locked cost up to the final design (Table 18)')
     v = DESIGNS['validation_locked']
     d = DESIGNS['table14_designs']
     five = ['MELD-F_K4', 'S5_K4', 'M3ED_K4', 'MELD-F_K6', 'S5_1utt_K4']
@@ -294,7 +445,7 @@ def section_variance():
     core = [s for s in RQ2.values() if s.get('group') in ('first_two', 'other_five')]
     rec = [[s['T_01'] - s['F_01'], s['T_10'] - s['F_10'], s['T_00'] - s['F_00']] for s in core]
     rel = [[s['F_11'] - s['F_01'], s['F_11'] - s['F_10'], s['F_11'] - s['F_00']] for s in core]
-    print(f'5. Variance in {len(core)} settings x 3 removals: setting, removal, rest (%)')
+    print(f'7. Variance in {len(core)} settings x 3 removals: setting, removal, rest (%)')
     print(f'recovery {shares(rec)}, damage {shares(rel)}')
 
 
@@ -336,33 +487,28 @@ def section_pooled():
     recs = [[s['T_' + a] - s['F_' + a] for a in ('01', '10', '00')] for s in core]
     control = [[r[0] - r[2], r[1] - r[2]] for r in recs]
     plain = [r[:2] for r in recs]
-    print('6. Mean absolute errors with 95% CIs over settings')
+    print('8. Mean absolute errors with 95% CIs over settings (Appendix D.3)')
     for label, g in (('plain ablation', plain), ('control', control)):
         print(f'seven core settings, {label}: {mean(abs(x) for e in g for x in e):.3f} {cluster_ci(g)}')
 
-    settings = []  # (sets tolerances, signed errors beyond the probe)
+    settings = []  # (sets tolerances, signed_or_abs errors beyond the probe, is_summary_only)
     for c in CHECKS:
+        if not (c['keeps_param_count'] and c['shared_upstream_source']):
+            continue
+        if c.get('summary_only'):
+            if c['probe_gap'] <= TOL + EPS:
+                settings.append((False, [c['other_pathways_mean_error']] * (c['K'] - 1), True))
+            continue
         rel, rec, eta = c.get('Rel_singles', {}), c['Rec_singles'], c['Rec_all']
         probe = c.get('probe_key') or max(rel, key=rel.get)
-        if c['keeps_param_count'] and c['shared_upstream_source'] and abs(rec[probe] - eta) <= TOL + EPS:
-            settings.append((c['group'] == 'Bias, K=2', [round(rec[k] - eta, 2) for k in rec if k != probe]))
-    for name, (rel, nec, eta) in other_tasks().items():
-        if name != 'dialogue acts':  # already among the checks
-            probe = max(rel, key=rel.get)
-            settings.append((False, [round(rel[k] - nec[k] - eta, 2) for k in rel if k != probe]))
-    signed = [x for _, e in settings for x in e]
+        if abs(rec[probe] - eta) <= TOL + EPS:
+            settings.append((c['group'] == 'Bias, K=2', [round(rec[k] - eta, 2) for k in rec if k != probe], False))
+    signed = [x for _, e, is_sum in settings if not is_sum for x in e]
     n = len(signed)
-    # Two-sided normal tolerance factor for 95% of the pathways with 95% confidence (Howe).
-    chi2 = (n - 1) * (1 - 2 / (9 * (n - 1)) - 1.644854 * (2 / (9 * (n - 1))) ** .5) ** 3
-    k = 1.959964 * ((n - 1) * (1 + 1 / n) / chi2) ** .5
     print(f'signed errors (without skip connections): n={n}, {sum(x > 0 for x in signed)} above, {sum(x < 0 for x in signed)} below, '
-          f'mean {mean(signed):+.3f}, SD {stdev(signed):.3f}, tolerance limits +-{k * stdev(signed):.3f}')
-    # Skip connections are recorded by their mean and maximum absolute error over three pathways.
-    skip = next(v['skip_connections'] for v in DESIGNS['table19_other_metrics_components_reported'].values()
-                if 'skip_connections' in v)
-    settings.append((False, [skip['control_mean']] * 3))
+          f'mean {mean(signed):+.3f}, SD {stdev(signed):.3f}')
     for label, group in (('all accepted', settings), ('not used for the tolerances', [s for s in settings if not s[0]])):
-        errs = [e for _, e in group]
+        errs = [e for _, e, _ in group]
         flat = [abs(x) for e in errs for x in e]
         over = sum(x > BAND + EPS for x in flat)
         print(f'{label}: {len(errs)} settings, {len(flat)} pathways, mean {mean(flat):.3f} {cluster_ci(errs)}, max {max(flat):.2f}; '
@@ -381,12 +527,12 @@ def section_settled():
                 total += 1
                 right += keep(rel[k] - eta) == keep(nec[k])
                 plain += keep(rel[k]) == keep(nec[k])
-    print(f'7. Decisions without retraining on test scores, {len(models)} accepted models: {right} of {total} correct '
+    print(f'9. Decisions without retraining on test scores, {len(models)} accepted models: {right} of {total} correct '
           f'(error rate {exact_ci(total - right, total)}), plain ablation {plain}\n')
 
 
 def section_additive():
-    print('8. Recovery of all four pathways under additive gradients: sum over pairs - (K-2) * sum over singles')
+    print('10. Recovery of all four pathways under additive gradients: sum over pairs - (K-2) * sum over singles')
     for name in ('MELD-F_K4', 'S5_K4'):
         rel, nec, eta, _ = test_scores(name)
         pairs = sum(v['Rel'] - v['Nec'] for v in JOINT[name].values())
@@ -395,6 +541,7 @@ def section_additive():
 
 
 if __name__ == '__main__':
+    section_table3()
     section_strategies()
     section_replay()
     section_threshold()

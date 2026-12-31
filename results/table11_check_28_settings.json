@@ -296,5 +296,49 @@
     "keeps_param_count": true,
     "shared_upstream_source": true,
     "reference_offset": 0.24
+  },
+  {
+    "name": "PubMed RCT (context routes, K=4)",
+    "group": "Context routes, K in {4,8}",
+    "Rel_singles": {"layer_1": 0.45, "layer_2": 0.58, "layer_3": 0.26, "layer_4": 0.30},
+    "Rec_singles": {"layer_1": 0.23, "layer_2": 0.24, "layer_3": 0.20, "layer_4": 0.19},
+    "Rec_all": 0.21,
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "in_table15b": false
+  },
+  {
+    "name": "CoNLL-2003 (context routes, K=8)",
+    "group": "Context routes, K in {4,8}",
+    "Rel_singles": {"layer_1": 0.51, "layer_2": 0.54, "layer_3": 0.59, "layer_4": 0.50, "layer_5": 0.36, "layer_6": 0.45, "layer_7": 0.35, "layer_8": 0.28},
+    "Rec_singles": {"layer_1": 0.25, "layer_2": 0.31, "layer_3": 0.30, "layer_4": 0.28, "layer_5": 0.25, "layer_6": 0.29, "layer_7": 0.28, "layer_8": 0.24},
+    "Rec_all": 0.27,
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "in_table15b": false
+  },
+  {
+    "name": "PubMed RCT (skip connections, K=4)",
+    "group": "Skip connections, K=4",
+    "summary_only": true,
+    "K": 4,
+    "probe_gap": 0.03,
+    "other_pathways_mean_error": 0.037,
+    "other_pathways_max_error": 0.05,
+    "keeps_param_count": true,
+    "shared_upstream_source": true,
+    "in_table15b": false
+  },
+  {
+    "name": "PubMed RCT (attention heads, K=4)",
+    "group": "Attention heads, K=4",
+    "summary_only": true,
+    "K": 4,
+    "probe_gap": 0.26,
+    "other_pathways_mean_error": 0.187,
+    "other_pathways_max_error": 0.28,
+    "keeps_param_count": false,
+    "shared_upstream_source": true,
+    "in_table15b": false
   }
 ]

@@ -15,7 +15,7 @@ def _non_bias_param_shapes(model):
 
 
 def inspect_structural_check(model_intact, retrained_models=None, removal_kind='bias'):
-    """Executable pre-training computational-graph structural check (Section 4.4 & Table 11a).
+    """Executable pre-training computational-graph structural check (Section 4.4 & Table 14).
 
     Checks two architecture-level conditions strictly before training or inspecting any scores:
       1. keeps_param_count: every retrained single-pathway removal model preserves the intact
@@ -112,7 +112,7 @@ def profile_model(model, sample_inputs, n_warmup=5, n_passes=50, device='cpu'):
 
 
 def perturbation_stability_check(model, sample_inputs, donor_delta_h, layer_idx=0):
-    """Verify fixed-weight GATE stability bound ||z(h') - z(h)||_2 <= D_x tanh(varrho/4) (Appendix A.2)."""
+    """Check fixed-weight GATE output drift under summary perturbations (Appendix A.2)."""
     model.eval()
     layer = list(model.iter_moe_layers())[layer_idx]
 

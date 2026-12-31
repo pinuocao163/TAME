@@ -1,13 +1,13 @@
 """Qwen2.5-Omni-7B multimodal language model experiments (Appendix B.1 & Appendix C.3).
 
-Implements the three Qwen2.5-Omni-7B protocols described in Appendix B.1 & C.3:
+Implements the Qwen2.5-Omni-7B protocols described in Appendix B.1 & C.3:
   1. `extract`: average final Thinker states (layer 28) from turn prompts with transcript, audio,
      and 1 fps video.
   2. `frozen-head`: train 8 ungrouped experts or a matched-budget dense
      FFN head (w = round((B - 3d)/(2d + 1))) on frozen Thinker features (5 seeds).
   3. `lora`: adapt Q, K, V, O with LoRA (rank 16, scale 32, dropout 0.05, AdamW lr=1e-4, 5% warmup,
-     cosine decay, batch 8, 3 epochs) for GATE / INPUT / matched dense head, or evaluate greedy
-     generative decoding scoring unparseable outputs as errors.
+     cosine decay, batch 8, 3 epochs) for GATE / INPUT / matched dense head (3 seeds).
+Optional `generate` / `score-generative` utilities are retained for auxiliary inspection.
 """
 
 import argparse
@@ -45,7 +45,7 @@ def parse_generated_emotion(text, label_names):
 
 
 def score_generative_predictions(labels, raw_outputs, label_names):
-    """Score greedy generative outputs where unparseable responses count as errors (Appendix B.1)."""
+    """Auxiliary utility to score generative outputs where unparseable responses count as errors."""
     if len(labels) != len(raw_outputs) or any(not 0 <= label < len(label_names) for label in labels):
         raise ValueError('Each output must have one valid gold class index')
     preds = [parse_generated_emotion(out, label_names) for out in raw_outputs]

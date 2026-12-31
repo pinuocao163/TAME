@@ -184,8 +184,12 @@ class QwenContextMaskClassifier(nn.Module):
         def _pre_hook(_module, args, kwargs):
             if self._active_cut_mask is not None and layer_idx in self._active_cut_layers():
                 kwargs = dict(kwargs)
-                kwargs['attention_mask'] = self._active_cut_mask
-                return args, kwargs
+                if 'attention_mask' in kwargs or len(args) < 2:
+                    kwargs['attention_mask'] = self._active_cut_mask
+                    return args, kwargs
+                args_list = list(args)
+                args_list[1] = self._active_cut_mask
+                return tuple(args_list), kwargs
             return args, kwargs
         return _pre_hook
 
@@ -225,8 +229,9 @@ class PubMedSentenceDataset(Dataset):
         ab_id, idx, sents, label = self.items[i]
         if self.mode == 'roberta-input-mask':
             mask_tok = self.tokenizer.mask_token or '<mask>'
+            sep_tok = self.tokenizer.sep_token or '</s>'
             left, cur, right = format_roberta_window(sents, idx, removed=self.removed, mask_token=mask_tok)
-            ctx = ' '.join(part for part in (left, right) if part)
+            ctx = f' {sep_tok} '.join((left, right)).strip()
             enc = self.tokenizer(cur, ctx, truncation=True, max_length=self.max_length)
             return {'ab_id': ab_id, 'sent_idx': idx, 'input_ids': enc['input_ids'],
                     'attention_mask': enc['attention_mask'], 'target_start': 0, 'label': label}

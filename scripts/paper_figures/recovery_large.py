@@ -20,7 +20,7 @@ mpl.rcParams.update({
     'mathtext.rm': 'Arial', 'mathtext.it': 'Arial:italic',
 })
 
-# corpus, Rel (router, experts, both), Rec (same order); one row per setting of Table 9
+# corpus, Rel (router, experts, both), Rec (same order); one row per setting of Table 10
 BIAS = [
     ('MELD', (.45, .22, .70), (.18, .14, .15)),
     ('IEMOCAP', (.65, .34, 1.00), (.28, .23, .25)),

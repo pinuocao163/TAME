@@ -12,7 +12,10 @@
     "MELD_P": {"n_classes": 7, "n_test_dialogues": 280, "n_test_utterances": 2610},
     "M3ED": {"n_classes": 7, "n_test_dialogues": 179, "n_test_utterances": 4201, "n_test_series": 11},
     "DailyDialog": {"n_classes": 7, "official_split": true},
-    "EmoryNLP": {"n_classes": 7, "official_split": true}
+    "EmoryNLP": {"n_classes": 7, "official_split": true},
+    "DailyDialogActs": {"n_classes": 4, "official_split": true},
+    "PubMedRCT": {"n_classes": 5, "official_split": true},
+    "CoNLL2003": {"n_classes": 9, "official_split": true, "metric": "entity_f1"}
   },
   "bootstrap_protocol": {
     "n_draws": 10000,

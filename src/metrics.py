@@ -235,7 +235,8 @@ def paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0
         diffs[k] = _eval(counts, all_seeds)
 
     lo, hi = np.percentile(diffs, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
-    return {'mean': float(point), 'ci_low': float(lo), 'ci_high': float(hi)}
+    se = float(np.std(diffs, ddof=1)) if n_draws > 1 else 0.0
+    return {'mean': float(point), 'ci_low': float(lo), 'ci_high': float(hi), 'se': se}
 
 
 def crossed_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0.05, seed=42):
@@ -267,7 +268,8 @@ def crossed_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=
         diffs[k] = _eval(counts, seed_idx)
 
     lo, hi = np.percentile(diffs, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
-    return {'mean': float(point), 'ci_low': float(lo), 'ci_high': float(hi)}
+    se = float(np.std(diffs, ddof=1)) if n_draws > 1 else 0.0
+    return {'mean': float(point), 'ci_low': float(lo), 'ci_high': float(hi), 'se': se}
 
 
 def paired_dialogue_bootstrap_ci(records_a, records_b, n_draws=10000, alpha=0.05, seed=42):
@@ -298,7 +300,7 @@ def non_inferiority_test(ci, margin=0.15):
 
 
 def tost_equivalence_test(ci_90, margin=0.10):
-    """Two one-sided equivalence test: 90% CI strictly within [-margin, +margin] (Table 8b)."""
+    """Two one-sided equivalence test: 90% CI strictly within [-margin, +margin] (Table 11b & Table 16)."""
     return {
         'margin': float(margin),
         'ci_low_90': float(ci_90['ci_low']),
@@ -325,7 +327,7 @@ def inverse_variance_pool(estimates, z=1.959963984540054):
 
 
 def compute_placement_estimands(i_off, i_on, j_off, j_on, g_off, g_on):
-    """Placement bias gains and step contrasts R and E (Eq. 17 & Appendix C.1)."""
+    """Placement bias gains and step contrasts R and E (Eq. 16 & Appendix C.1)."""
     g_i = i_on - i_off
     g_j = j_on - j_off
     g_g = g_on - g_off
@@ -768,7 +770,7 @@ def _pathway_keeps(reliance, necessity, estimates, trained, threshold):
 
 def compare_pathway_decisions(reliance, necessity, recovery_all, protocol, *, fixed_offset=0.20,
                               threshold=0.15, n_seeds=5, ablation_borderline=False, is_frozen=None):
-    """Decision and training costs for the strategies in Tables 3 and 12."""
+    """Decision and training costs for the strategies in Tables 3 and 17."""
     keys = set(reliance)
     specs = _pathway_decision_rules(
         reliance, necessity, recovery_all, protocol, fixed_offset, ablation_borderline, is_frozen=is_frozen
@@ -828,7 +830,54 @@ def summarize_protocol_budget(per_setting_rows, min_k=3):
     }
 
 
-def _protocol_from_summary(item, probe_threshold, borderline_band):
+def _protocol_from_summary(item, probe_threshold, borderline_band, use_priors=False):
+    if item.get('summary_only'):
+        keeps_param = bool(item.get('keeps_param_count', True))
+        shared_src = bool(item.get('shared_upstream_source', True))
+        reasons = []
+        if not keeps_param:
+            reasons.append('parameters')
+        if not shared_src:
+            reasons.append('source')
+        structural_pass = len(reasons) == 0
+        probe_gap = float(item['probe_gap'])
+        probe_pass = probe_gap <= float(probe_threshold) + 1e-12
+        k_count = int(item['K'])
+        n_seeds = int(item.get('n_seeds', 5))
+        return {
+            'K': k_count,
+            'structural_check': 'pass' if structural_pass else '+'.join(reasons),
+            'structural_pass': structural_pass,
+            'keeps_param_count': keeps_param,
+            'shared_upstream_source': shared_src,
+            'probe_key': item.get('probe_key', 'probe'),
+            'probe_damage': None,
+            'rec_probe': None,
+            'rec_all': None,
+            'probe_gap': probe_gap,
+            'probe_threshold': float(probe_threshold),
+            'probe_pass': probe_pass,
+            'reference_probe_gap': None,
+            'reference_offset': None,
+            'control_skipped_after_probe': False,
+            'accepted': bool(structural_pass and probe_pass),
+            'control_trained': structural_pass,
+            'eta_control': None,
+            'eta_pool': None,
+            'offset_used': None,
+            'offset_source': None,
+            'calibrated_control': {},
+            'calibrated_pooled': {},
+            'borderline_band': [float(borderline_band[0]), float(borderline_band[1])],
+            'borderline_half_widths': None,
+            'borderline_pathways': None,
+            'n_borderline': None,
+            'retrain_individually': None,
+            'all_retrain_models': k_count,
+            'protocol_models': None,
+            'all_retrain_runs': k_count * n_seeds,
+            'protocol_runs': None,
+        }
     recovery = item['Rec_singles']
     rel = item.get('Rel_singles', {})
     return check_calibration_protocol(
@@ -837,7 +886,7 @@ def _protocol_from_summary(item, probe_threshold, borderline_band):
         shared_upstream_source=item.get('shared_upstream_source', True),
         probe_threshold=probe_threshold, borderline_band=borderline_band,
         n_seeds=item.get('n_seeds', 5), probe_key=item.get('probe_key'),
-        reference_offset=item.get('reference_offset'),
+        reference_offset=item.get('reference_offset') if use_priors else None,
     )
 
 
@@ -848,14 +897,36 @@ def evaluate_check_suite(
     borderline_band=(0.10, 0.20),
     large_other_cutoff=0.09,
     decision_threshold=0.15,
+    use_priors=False,
 ):
-    """Evaluate the two-part check, failure-inclusive budget, and non-probe K>=4 subset (Table 11a & Appendix D.3)."""
+    """Evaluate the two-part check across all settings (Table 15a & Appendix D.3)."""
     per_setting = []
     for item in settings_list:
+        res = _protocol_from_summary(item, default_threshold, borderline_band, use_priors=use_priors)
+        if item.get('summary_only'):
+            other_max = float(item['other_pathways_max_error'])
+            largest_err = max(float(res['probe_gap']), other_max)
+            per_setting.append({
+                'name': item['name'],
+                'group': item.get('group', 'default'),
+                'K': res['K'],
+                'probe_key': res['probe_key'],
+                'probe_gap': res['probe_gap'],
+                'other_pathways_errors': {},
+                'other_pathways_max_error': other_max,
+                'other_pathways_mean_error': float(item['other_pathways_mean_error']) if 'other_pathways_mean_error' in item else None,
+                'other_pathways_threshold_crossings': None,
+                'other_pathways_ablation_wrong_decisions': None,
+                'largest_error': largest_err,
+                'errors': {},
+                'summary_only': True,
+                'protocol': res,
+            })
+            continue
+
         rel_s = item.get('Rel_singles', {})
         rec_s = item['Rec_singles']
         rec_all = float(item['Rec_all'])
-        res = _protocol_from_summary(item, default_threshold, borderline_band)
         probe_key = res['probe_key']
         errors = {k: abs(float(rec) - rec_all) for k, rec in rec_s.items()}
         other_errors = {k: v for k, v in errors.items() if k != probe_key}
@@ -901,7 +972,7 @@ def evaluate_check_suite(
         if row['protocol']['accepted']
         for err in row['other_pathways_errors'].values()
     ]
-    acc_kge4_rows = [row for row in per_setting if row['protocol']['accepted'] and row['K'] >= 4]
+    acc_kge4_rows = [row for row in per_setting if row['protocol']['accepted'] and row['K'] >= 4 and not row.get('summary_only')]
     acc_kge4_other = [err for row in acc_kge4_rows for err in row['other_pathways_errors'].values()]
     acc_kge4_crossings = [
         {'setting': row['name'], **c}
@@ -925,7 +996,7 @@ def evaluate_check_suite(
             p = row['protocol']
             s_pass = p['structural_pass']
             p_pass = p['probe_gap'] <= float(th) + 1e-12
-            if p['reference_probe_gap'] is not None:
+            if use_priors and p['reference_probe_gap'] is not None:
                 p_pass = p_pass and p['reference_probe_gap'] <= float(th) + 1e-12
             has_large_other = row['other_pathways_max_error'] >= float(large_other_cutoff) - 1e-12
             if not s_pass:
@@ -989,7 +1060,7 @@ def evaluate_offset_sources(
     probe_threshold=0.08,
     borderline_band=(0.10, 0.20),
 ):
-    """Compare offset sources on pathways other than the probe (Table 11b & Section 5.4)."""
+    """Compare offset sources on pathways other than the probe on ERC and dialogue acts (Table 15b)."""
     buckets = {
         'k_ge_4_accepted': [],
         'k_eq_2_accepted': [],
@@ -1000,9 +1071,11 @@ def evaluate_offset_sources(
     sources = ('none', 'fixed_offset', 'corpus_prior', 'probe', 'control', 'pooled')
 
     for item in settings_list:
+        if item.get('summary_only') or item.get('in_table15b') is False:
+            continue
         rec_s = item['Rec_singles']
         rec_all = float(item['Rec_all'])
-        res = _protocol_from_summary(item, probe_threshold, borderline_band)
+        res = _protocol_from_summary(item, probe_threshold, borderline_band, use_priors=False)
         probe_key = res['probe_key']
         rec_probe = res['rec_probe']
         eta_pool = res['eta_pool']
@@ -1087,7 +1160,7 @@ def evaluate_band_sensitivity(
     fixed_offset=0.20,
     probe_threshold=0.08,
 ):
-    """Evaluate Figure 7 decision accuracy across borderline half-widths and thresholds on accepted frozen models."""
+    """Evaluate Appendix D.3 threshold/band sensitivity across borderline half-widths on accepted frozen models."""
     if thresholds is None:
         thresholds = [cent / 100.0 for cent in range(5, 26)]
     accepted_frozen = {}
@@ -1340,7 +1413,7 @@ def _recovery_only_entry(cfg, fixed_offset):
 
 
 def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_thresholds=None, kpath_settings=None):
-    """Evaluate recovery accounts, fixed-offset transfer, redundancy, and Tables 8a and 9."""
+    """Evaluate recovery accounts, fixed-offset transfer, redundancy, and Tables 10, 11a & Figure 6."""
     if sweep_thresholds is None:
         sweep_thresholds = [round(0.12 + 0.01 * i, 2) for i in range(9)]
 
@@ -1360,6 +1433,8 @@ def evaluate_recovery_suite(settings, threshold=0.15, fixed_offset=None, sweep_t
 
     per_setting = {}
     for name, cfg in settings.items():
+        if cfg.get('group') in ('pooled', 'placebo_scale'):
+            continue
         if 'Rel' in cfg and 'Nec' in cfg:
             rel, nec = cfg['Rel'], cfg['Nec']
             per_setting[name] = {
@@ -1695,7 +1770,7 @@ def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000, a
 def evaluate_protocol_uncertainty(settings, n_draws=10000, seed=42, threshold=0.15,
                                   probe_threshold=0.08, borderline_band=(0.10, 0.20), reference_offset=None,
                                   extended=False, resample_dialogues=True):
-    """Replay Table 20 on paired seed draws, with optional crossed dialogue resampling."""
+    """Replay Table 5 and Appendix D.5 on paired seed draws, with optional crossed dialogue resampling."""
     if not settings or n_draws < 2:
         raise ValueError('Protocol resampling requires settings and at least two draws')
     strategies = ['point_5s_default', 'strict_90ci_5s', 'ci_band_borderline_5s']
@@ -2055,7 +2130,7 @@ def evaluate_calibration_reliability_crossed(
     seed=42,
     chunk_size=1000,
 ):
-    """Reliability and keep/drop decision error via 10,000 crossed bootstrap draws resampling both test dialogues and seeds independently (Table 8a & Appendix D.2).
+    """Reliability and keep/drop decision error via 10,000 crossed bootstrap draws resampling both test dialogues and seeds independently (Table 11a & Appendix D.2).
 
     Reports both fixed full-sample reference rates and paired per-draw retrained reference rates.
     """
@@ -2110,7 +2185,7 @@ def evaluate_calibration_reliability(
     n_draws=10000,
     seed=42,
 ):
-    """Reliability and keep/drop decision error (Table 8a).
+    """Reliability and keep/drop decision error (Table 11a).
 
     Uses 10,000 crossed bootstrap draws resampling both test dialogues and seeds independently when
     per-dialogue records or confusion matrices are provided, or falls back to seed-only resampling
@@ -2379,7 +2454,7 @@ def proposition1_bounds(c_j, c_s, delta, all_key=None):
 
 
 def local_quadratic_recovery(g_a, g_b, hessian):
-    """Local quadratic model of retraining recovery (Eq. 16, Appendix A.4)."""
+    """Local quadratic model of retraining recovery (Eq. 15, Appendix A.4)."""
     ga = np.asarray(g_a, dtype=np.float64)
     gb = np.asarray(g_b, dtype=np.float64)
     h_mat = np.asarray(hessian, dtype=np.float64)
@@ -2392,7 +2467,7 @@ def local_quadratic_recovery(g_a, g_b, hessian):
 
 
 def branch_stability_bound(candidates, w_g, delta_h):
-    """Fixed-weight GATE stability bound ||z(h') - z(h)||_2 <= D_x * tanh(varrho / 4) (Eq. 15, Appendix A.2)."""
+    """Fixed-weight GATE output-drift bound from softmax oscillation (Appendix A.2)."""
     candidates = np.asarray(candidates, dtype=np.float64)
     w_g = np.asarray(w_g, dtype=np.float64)
     delta_h = np.asarray(delta_h, dtype=np.float64)

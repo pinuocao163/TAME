@@ -123,7 +123,7 @@ def _deterministic_orthogonal(dim, seed=1337):
 
 
 class UnfrozenTextEncoder(nn.Module):
-    """End-to-end unfrozen RoBERTa encoder for utterance-level [CLS] features (Table 7 & Table 10)."""
+    """End-to-end unfrozen RoBERTa encoder for utterance-level [CLS] features (Tables 2, 10, 12, and 13)."""
 
     def __init__(self, model_name='roberta-large', max_length=128, top_layers=None):
         super().__init__()
@@ -216,7 +216,7 @@ class ParallelExpert(nn.Module):
 
 
 class ExpertInputConditioner(nn.Module):
-    """Expert conditioning variants (Section 3.3 & Appendix C.2)."""
+    """Expert conditioning variants (Section 3.2 & Appendix C.2)."""
 
     def __init__(self, d_model, cond_type='dynamic', rank=7):
         super().__init__()
@@ -310,7 +310,7 @@ def compute_topology_bias(
 
 
 class RelationalMoELayer(nn.Module):
-    """Stage-2 relational attention and Context-Routed MoE / dense FFN head (Section 3.2-3.3)."""
+    """Stage-2 relational attention and Context-Routed MoE / dense FFN head (Section 3.1-3.2)."""
 
     def __init__(
         self,

@@ -726,7 +726,12 @@ def cmd_design_summary(args):
     totals['frozen_stepwise_gpu_hours'] = _round_hours(row['published_stepwise_gpu_hours'] for row in frozen_designs if row['published_stepwise_gpu_hours'] is not None)
     totals['cold_start'] = {key: sum(row['cold_start'][key] for row in designs.values())
                             for key in ('decision_runs', 'final_runs')}
-    totals['cold_start']['published_gpu_hours'] = data.get('table14_cold_start_reported', {}).get('gpu_hours')
+    cold_rep = data.get('table14_cold_start_reported', {})
+    totals['cold_start']['published_gpu_hours'] = cold_rep.get('test_replay_gpu_hours', cold_rep.get('gpu_hours'))
+    totals['cold_start']['frozen_locked_no_priors_runs'] = cold_rep.get('frozen_locked_no_priors_runs')
+    totals['cold_start']['frozen_locked_no_priors_gpu_hours'] = cold_rep.get('frozen_locked_no_priors_gpu_hours')
+    totals['cold_start']['all_seven_locked_no_priors_runs'] = cold_rep.get('all_seven_locked_no_priors_runs')
+    totals['cold_start']['all_seven_locked_no_priors_gpu_hours'] = cold_rep.get('all_seven_locked_no_priors_gpu_hours')
     strategy_totals = {}
     for setting in validation_replay.values():
         for strategy, row in setting['table12_validation_decision_comparison'].items():
@@ -797,6 +802,7 @@ def cmd_design_summary(args):
         'table4_other_components_reported': data.get('table19_other_metrics_components_reported', {}).get('other_components_pubmed_rct_k4'),
         'table4_input_masking_reported': data.get('table23_additional_checks', {}).get('roberta_unmodified_pubmed_rct_top2'),
         'table18_protocol_resampling_reported': data.get('table18_protocol_resampling_reported'),
+        'table3_frozen_validation_locked_reported': data.get('table3_frozen_validation_locked_reported'),
         'validation_locked_reported': data['validation_locked'],
         'table12_validation_locked_reported': data.get('table12_validation_locked_reported'),
         'validation_locked_rounded_replay': {

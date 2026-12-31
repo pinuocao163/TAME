@@ -31,7 +31,15 @@ from scripts.evaluate import (
     cmd_structural_check,
     export_confusion_matrices,
 )
-from scripts.train_pretrained_pubmed import build_qwen_cut_causal_mask, format_roberta_window
+from scripts.train_pretrained_pubmed import (
+    QWEN_LAYER_GROUPS,
+    ROBERTA_PATHWAYS,
+    QwenContextMaskClassifier,
+    RoBERTaInputMaskClassifier,
+    build_qwen_cut_causal_mask,
+    format_roberta_window,
+)
+from src.diagnostics import inspect_structural_check
 from src.metrics import (
     additive_gradient_implied_all,
     check_calibration_protocol,
@@ -61,12 +69,26 @@ def _approx(a, b, tol=1e-3):
 
 
 def check_kpath_schema_and_provenance():
-    """Verify W7.2 & W7.3 provenance: direct relative Table 12 costs, no synthetic J,
-    clean MELD-F additive provenance, and exact dual-schema equivalence."""
+    """Verify Table 12 relative-difference schema, cross-table consistency, Table 9 correlation,
+    Table 10 placebo/pooled entries, and MELD-F additive provenance."""
     kpath = _load('table10_kpath_summary.json')
     checks = _load('table11_check_28_settings.json')
     rq2 = _load('table7_rq2_summary.json')
     placements = _load('table1_table6_placements.json')
+
+    # Verify Table 9 cross-corpus correlation r = 0.96
+    t9 = placements['table9_interaction']
+    assert len(t9['cross_corpus']) == 14 and len(t9['other_splits_and_visual']) == 5
+    s5_vals = [row['iemocap_s5'] for row in t9['cross_corpus']]
+    mp_vals = [row['meld_p'] for row in t9['cross_corpus']]
+    r_val = float(np.corrcoef(s5_vals, mp_vals)[0, 1])
+    assert _approx(r_val, 0.96, 0.005), f'Table 9 cross-corpus r mismatch: {r_val}'
+
+    # Verify Table 10 pooled and placebo entries are present
+    assert rq2['MELD-F+S5']['crossed_ci95_reported']['Rec_ab'] == [0.20, 0.07, 0.32]
+    assert rq2['MELD-F_placebo_same']['Rec_ab'] == 0.19 and rq2['S5_placebo_same']['Rec_ab'] == 0.23
+    assert rq2['MELD-F_placebo_half_2x']['Rec_ab_half'] == 0.15 and rq2['MELD-F_placebo_half_2x']['Rec_ab_2x'] == 0.22
+    assert rq2['S5_placebo_half_2x']['Rec_ab_half'] == 0.18 and rq2['S5_placebo_half_2x']['Rec_ab_2x'] == 0.25
 
     # 1. Verify all 7 K>=4 settings have distinct independent J_intact matching Table 12 and direct Rel/Nec.
     assert len(kpath) == 7, f'Expected 7 K>=4 settings, got {len(kpath)}'
@@ -125,7 +147,7 @@ def check_kpath_schema_and_provenance():
             assert _approx(rel_s[k], row['Rel_singles'][k], 1e-6), f'Rel mismatch {kp_name}.{k}'
             assert _approx(rec_s[k], row['Rec_singles'][k], 1e-6), f'Rec mismatch {kp_name}.{k}'
 
-    # 3. Verify MELD-F (whole, additive) provenance (W7.2): no unverified 0.40 reliance, matches Table 8 (-0.28) & Table 10 (0.42/0.44/0.41).
+    # 3. Verify MELD-F (whole, additive) provenance: no unverified Rel_singles, matches Table 8 (-0.28) & Table 10 (0.42/0.44/0.41).
     meld_add = by_check_name['MELD-F (whole, additive)']
     assert 'Rel_singles' not in meld_add, 'Unverified Rel_singles must not appear on MELD-F (whole, additive)'
     assert meld_add['Rec_singles'] == {'router': 0.42, 'experts': 0.44}
@@ -143,12 +165,14 @@ def check_kpath_schema_and_provenance():
         'kpath_schema': 'relative_to_intact (no synthetic J)',
         'dual_schema_equivalence': True,
         'kpath_vs_check_suite_consistent': True,
+        'table9_cross_corpus_r': round(r_val, 2),
+        'table10_placebo_and_pooled_present': True,
         'meld_additive_provenance_consistent': True,
     }
 
 
 def check_summary_replays():
-    """Verify exact numerical replay of Tables 3, 11a, 12, 15, 17, 18, 20 and Figs. 6-7."""
+    """Verify exact numerical replay of Tables 3, 11a, 12, 15, 17, 18, 20, 21 and Figure 6."""
     # Recovery suite + K-path replay
     rec_args = argparse.Namespace(
         input_json=str(RES / 'table7_rq2_summary.json'),
@@ -180,7 +204,7 @@ def check_summary_replays():
     assert rec['ranking_pairs']['matched_pairs'] == 51
     assert rec['ranking_pairs']['total_pairs'] == 51
 
-    # Figure 7 borderline-band sensitivity (4 accepted frozen models, 294 decisions)
+    # Appendix D.3 threshold/borderline-band sensitivity (4 accepted frozen models, 294 decisions)
     band = rec['table13_band_sensitivity']
     assert band['n_models'] == 4, f"Expected 4 accepted frozen models, got {band['n_models']}"
     assert band['total_decisions'] == 294
@@ -190,7 +214,7 @@ def check_summary_replays():
     assert band['bands']['0.03']['control_correct_pct'] == 100.0
     assert band['bands']['0.05']['control_correct_pct'] == 100.0
 
-    # Table 15a-b check suite (29 settings in table11_check_28_settings.json + 4 non-ERC = 33 total)
+    # Table 15a-b check suite: all 33 settings (20 accepted, 13 rejected; tolerance sweep 19/20/20/21)
     chk_args = argparse.Namespace(
         input_json=str(RES / 'table11_check_28_settings.json'),
         fixed_offset=0.20,
@@ -203,11 +227,16 @@ def check_summary_replays():
     per_set = chk['table11a_check']['per_setting']
     n_acc = sum(1 for r in per_set if r['protocol']['accepted'])
     n_rej = len(per_set) - n_acc
-    assert (len(per_set), n_acc, n_rej) == (29, 17, 12), f'Unexpected check counts: {(len(per_set), n_acc, n_rej)}'
+    assert (len(per_set), n_acc, n_rej) == (33, 20, 13), f'Unexpected check counts: {(len(per_set), n_acc, n_rej)}'
+    sweep = chk['table11a_check']['threshold_sweep']
+    assert [sweep[t]['combined_accepted'] for t in ('0.06', '0.07', '0.08', '0.10')] == [19, 20, 20, 21]
     kge4_acc = chk['table11b_offset_sources']['buckets']['k_ge_4_accepted']
     assert kge4_acc['n_other_pathways'] == 17
     assert _approx(kge4_acc['offsets']['control']['mae'], 0.021, 0.001)
     assert _approx(kge4_acc['offsets']['control']['max_err'], 0.04, 0.001)
+    k2_acc = chk['table11b_offset_sources']['buckets']['k_eq_2_accepted']
+    assert k2_acc['n_other_pathways'] == 12
+    assert _approx(k2_acc['offsets']['control']['mae'], 0.029, 0.001)
 
     # Validation-locked decisions & final designs (Tables 3, 17, 18, 20)
     des_args = argparse.Namespace(
@@ -225,21 +254,53 @@ def check_summary_replays():
     assert (tot_val_agree, tot_test_agree, tot_runs) == (30, 28, 110), (
         f'Validation-locked full protocol mismatch: {(tot_val_agree, tot_test_agree, tot_runs)}'
     )
+    # Table 3: 22 frozen pathways, locked on validation without priors (Full protocol: 75 runs, 5.28 h, 12/12, 0.014, 22, 21)
+    designs_raw = _load('table12_table18_designs.json')
+    kpath_raw = _load('table10_kpath_summary.json')
+    frozen_models = ('MELD-F_K4', 'S5_K4', 'M3ED_K4', 'MELD-F_K6', 'S5_1utt_K4')
+    t3_runs = t3_val = t3_test = t3_settled = t3_s_ok = 0
+    t3_hrs, t3_errs = 0.0, []
+    for m in frozen_models:
+        v = designs_raw['validation_locked_26_pathways'][m]
+        rel_v, nec_v = v['Rel_val'], v['Nec_val']
+        nec_t = kpath_raw[m]['Nec_singles']
+        eta_v = round(v['ctrl_Rel'] - v['ctrl_Nec'], 2)
+        probe_v = max(rel_v, key=rel_v.get)
+        acc_v = abs((rel_v[probe_v] - nec_v[probe_v]) - eta_v) <= 0.08 + 1e-9
+        est_v = {k: rel_v[k] - eta_v for k in rel_v} if acc_v else nec_v
+        tr_v = ({probe_v} | {k for k, c in est_v.items() if abs(c - 0.15) <= 0.05 + 1e-9}) if acc_v else set(rel_v)
+        r_m = 5 * (len(tr_v) + 1)
+        t3_runs += r_m
+        t3_hrs += r_m * (designs_raw['table14_designs'][m]['full_hours'] / designs_raw['table14_designs'][m]['full_runs'])
+        for k in rel_v:
+            keep_pred = (nec_v[k] if k in tr_v else est_v[k]) >= 0.15 - 1e-9
+            t3_val += int(keep_pred == (nec_v[k] >= 0.15 - 1e-9))
+            t3_test += int(keep_pred == (nec_t[k] >= 0.15 - 1e-9))
+            if k not in tr_v:
+                t3_settled += 1
+                t3_s_ok += int(keep_pred == (nec_v[k] >= 0.15 - 1e-9))
+                t3_errs.append(abs(est_v[k] - nec_v[k]))
+    assert (t3_runs, round(t3_hrs, 2), t3_s_ok, t3_settled, round(float(np.mean(t3_errs)), 3), t3_val, t3_test) == (
+        75, 5.28, 12, 12, 0.014, 22, 21
+    ), f'Table 3 replay mismatch'
     assert des['table16_dialogue_acts']['design']['matches_published_designs']
     assert des['table16_dialogue_acts']['design']['matches_published_runs']
     assert des['table19_conll2003_ner_k8']['design']['matches_published_runs']
 
     return {
+        'table3_frozen_no_priors': {'runs': t3_runs, 'gpu_h': round(t3_hrs, 2), 'settled': f'{t3_s_ok}/{t3_settled}',
+                                    'cost_err': round(float(np.mean(t3_errs)), 3), 'agree_val': f'{t3_val}/22', 'agree_test': f'{t3_test}/22'},
         'table11a_control_mae': round(all_bias['shared']['mae'], 3),
         'table12_ranking_pairs_accepted': '33/33',
         'fig6_four_path_n': fp_row['n'],
-        'fig7_band_294_decisions': {k: v['control_correct_pct'] for k, v in band['bands'].items()},
-        'table15a_check_29_settings': {'accepted': n_acc, 'rejected': n_rej},
+        'app_d3_band_294_decisions': {k: v['control_correct_pct'] for k, v in band['bands'].items()},
+        'table15a_check_33_settings': {'accepted': n_acc, 'rejected': n_rej,
+                                       'sweep_06_07_08_10': [sweep[t]['combined_accepted'] for t in ('0.06', '0.07', '0.08', '0.10')]},
         'table15b_kge4_control_mae_max': [
             round(kge4_acc['offsets']['control']['mae'], 3),
             round(kge4_acc['offsets']['control']['max_err'], 2),
         ],
-        'validation_locked_full_protocol': {'agree_val': '30/30', 'agree_test': '28/30', 'runs': tot_runs},
+        'validation_locked_table17_full_protocol': {'agree_val': '30/30', 'agree_test': '28/30', 'runs': tot_runs},
         'table18_all_7_designs_match': True,
     }
 
@@ -289,6 +350,43 @@ def check_live_structural_graphs():
         assert actual_pass == expected_pass, f'Structural check mismatch on {label}: got {actual_pass}, expected {expected_pass}'
         summary[label] = {'structural_pass': actual_pass, 'keeps_param_count': res['keeps_param_count'],
                           'shared_upstream_source': res['shared_upstream_source']}
+
+    # Also verify Table 14 input-masking (RoBERTa-Large) and decoder-only layer-group cutting (Qwen2.5-1.5B)
+    # via lightweight local mock backbones (zero network access).
+    class _MockRoBERTa(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = argparse.Namespace(hidden_size=16)
+            self.encoder = argparse.Namespace(layer=torch.nn.ModuleList([torch.nn.Linear(16, 16) for _ in range(4)]))
+
+    class _MockQwen(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = argparse.Namespace(hidden_size=16)
+            self.layers = torch.nn.ModuleList([torch.nn.Linear(16, 16) for _ in range(28)])
+
+    mock_rob = _MockRoBERTa()
+    rob_intact = RoBERTaInputMaskClassifier(top_layers=2, encoder=mock_rob)
+    rob_retrained = {k: RoBERTaInputMaskClassifier(top_layers=2, encoder=mock_rob) for k in (*ROBERTA_PATHWAYS, 'all')}
+    rob_res = inspect_structural_check(rob_intact, retrained_models=rob_retrained, removal_kind='roberta-input-mask')
+    assert rob_res['structural_pass']
+    summary['RoBERTa-Large input masks K=4 (pass)'] = {
+        'structural_pass': rob_res['structural_pass'],
+        'keeps_param_count': rob_res['keeps_param_count'],
+        'shared_upstream_source': rob_res['shared_upstream_source'],
+    }
+
+    mock_qwen = _MockQwen()
+    qwen_intact = QwenContextMaskClassifier(top_layers=2, backbone=mock_qwen)
+    qwen_retrained = {k: QwenContextMaskClassifier(top_layers=2, cut_groups=(k,), backbone=mock_qwen) for k in QWEN_LAYER_GROUPS}
+    qwen_retrained['all'] = QwenContextMaskClassifier(top_layers=2, cut_groups=tuple(QWEN_LAYER_GROUPS), backbone=mock_qwen)
+    qwen_res = inspect_structural_check(qwen_intact, retrained_models=qwen_retrained, removal_kind='qwen-layer-groups')
+    assert qwen_res['structural_pass']
+    summary['Qwen2.5-1.5B layer-group masks K=4 (pass)'] = {
+        'structural_pass': qwen_res['structural_pass'],
+        'keeps_param_count': qwen_res['keeps_param_count'],
+        'shared_upstream_source': qwen_res['shared_upstream_source'],
+    }
     return summary
 
 
@@ -443,13 +541,15 @@ def check_paper_extensions_and_models():
     out_t = tamed(textf, visuf, acouf, umask, qmask, [seq_len, seq_len])
     assert out_t[4].shape == (bsz, seq_len, 6)
 
-    # 6. Verify run_experiments.py --dry-run on new suites
+    # 6. Verify run_experiments.py --dry-run on new suites and --protocol valid on pretrained PubMed suites
     for extra in (
         ['--suite', 'saturation', '--dataset', 'MELD'],
         ['--suite', 'pubmed_skip'],
         ['--suite', 'pubmed_heads'],
         ['--suite', 'pubmed_roberta'],
+        ['--suite', 'pubmed_roberta', '--protocol', 'valid'],
         ['--suite', 'pubmed_qwen'],
+        ['--suite', 'pubmed_qwen', '--protocol', 'valid'],
     ):
         subprocess.run([sys.executable, str(REPO_ROOT / 'scripts' / 'run_experiments.py'), *extra, '--dry-run'],
                        check=True, stdout=subprocess.DEVNULL)
@@ -473,9 +573,9 @@ def main():
         '5_paper_extensions_and_models': check_paper_extensions_and_models(),
         'verification_boundary': {
             'verified_without_gpu': [
-                'All Table 1-5, 8, 10-13, 15-21 & Fig. 3-7 point summaries and decision replays',
-                'Cross-table consistency (Table 12 <-> Table 15, Table 8/10 <-> Table 15 additive provenance)',
-                'All 11 live PyTorch computational-graph structural checks covering Table 14 (including skip connections and attention heads)',
+                'All Tables 1-5, 7-21 & Figures 3-6 point summaries, cross-corpus correlations, and decision replays',
+                'Cross-table consistency (Table 12 <-> Table 15, Table 8/10 <-> Table 15 additive provenance, Table 3 & Table 17 replays)',
+                'All 13 live PyTorch computational-graph structural checks covering every row of Table 14 (including skip connections, attention heads, RoBERTa input masks, and Qwen2.5-1.5B layer-group masks)',
                 'Live forward/ablation checks for skip connections, attention heads, placebo scale, pathway dropout, RoBERTa input masks, and Qwen2.5-1.5B layer-group causal masks',
                 'Algorithm 1 adaptive band w_k = max(0.05, s_hat_k), Step 4 gray-zone 5->15s check, and end-to-end bootstrap/TOST/resampling pipeline self-test',
             ],

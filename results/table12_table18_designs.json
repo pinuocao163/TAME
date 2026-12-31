@@ -32,11 +32,24 @@
       }
     ]
   },
+  "table3_frozen_validation_locked_reported": {
+    "description": "Table 3: 22 pathways of the five frozen-encoder models with K>=4, locked on validation data without corpus priors.",
+    "columns": ["runs", "gpu_hours", "correct_wo_retraining", "settled", "cost_error", "agree_val", "agree_test"],
+    "full_retraining": [110, 8.35, null, 0, null, 22, 21],
+    "plain_ablation": [0, 0.0, 12, 22, 0.239, 12, 13],
+    "tuned_threshold": [0, 0.0, 17, 22, null, 17, 18],
+    "fixed_offset_0.20": [30, 2.30, 12, 16, 0.095, 18, 17],
+    "control_no_check": [35, 2.57, 18, 20, 0.037, 20, 19],
+    "least_damage_first": [75, 5.82, 6, 7, 0.323, 21, 20],
+    "least_damage_first_split_by_model": [75, 5.43, 7, 7, 0.217, 22, 21],
+    "full_protocol": [75, 5.28, 12, 12, 0.014, 22, 21]
+  },
   "table12_validation_locked_reported": {
     "columns": ["decision_runs", "agree_val_full_retrain_of_30", "agree_test_full_retrain_of_30"],
     "retrain_all": [150, 30, 28],
     "ablation": [0, 14, 16],
     "drop_lowest_ranked": [0, 21, 21],
+    "tuned_threshold": [0, 22, 24],
     "fixed": [35, 23, 23],
     "corpus_prior_without_check": [20, 23, 23],
     "control_without_check": [55, 26, 24],
@@ -44,6 +57,7 @@
     "probe_as_offset_with_prior": [95, 28, 26],
     "control_only_if_frozen": [75, 28, 26],
     "prior_as_offset_with_probe_check": [95, 28, 26],
+    "least_damage_first": [110, 29, 27],
     "short_fine_tuning_same_gpu_time": [110, 25, 23],
     "full_protocol": [110, 30, 28],
     "test_calibration_only_pathways": 12,
@@ -172,9 +186,19 @@
     }
   },
   "table14_cold_start_reported": {
-    "decision_runs": 125,
-    "final_runs": 140,
-    "gpu_hours": 31.15
+    "test_replay_decision_runs": 125,
+    "test_replay_final_runs": 140,
+    "test_replay_gpu_hours": 31.15,
+    "frozen_locked_no_priors_runs": 95,
+    "frozen_locked_no_priors_gpu_hours": 6.88,
+    "all_seven_locked_with_priors_runs": 130,
+    "all_seven_locked_with_priors_gpu_hours": 26.40,
+    "all_seven_locked_no_priors_runs": 145,
+    "all_seven_locked_no_priors_gpu_hours": 31.63,
+    "frozen_with_intact_full_gpu_hours": 10.65,
+    "frozen_with_intact_no_priors_gpu_hours": 8.75,
+    "frozen_with_intact_with_priors_gpu_hours": 8.47,
+    "frozen_with_intact_and_prior_controls_gpu_hours": 9.65
   },
   "table15_joint_removals": {
     "MELD-F_K4": {
@@ -312,16 +336,12 @@
     "n_seeds": 5
   },
   "table5_additional_probes": {
+    "description": "Table 21: Further probes in the seven accepted models with K>=4 (54 shifted cases).",
     "runs_by_extra_probes": {"0": 115, "1": 150, "2": 175},
+    "saved_pct_by_extra_probes": {"0": 38, "1": 19, "2": 5},
+    "wrong_labels_of_54": {"0": 16, "1": 9, "2": 4, "3": 1, "full": 0},
+    "design_ge_tau": 0,
     "full_retraining_runs": 185
-  },
-  "table21_risk_compute_tradeoff": {
-    "plain_ablation": {"recorded_missed": null, "semi_unfrozen_missed": null, "stress_cost_off": null, "stress_wrong_label": null, "nonprobe_mae_k_ge_4": 0.226, "frozen_gpu_h": 0.00, "frozen_runs": 0, "k8_saving_pct": null},
-    "control_only_if_frozen": {"recorded_missed": "4/8", "semi_unfrozen_missed": "2/2", "stress_cost_off": null, "stress_wrong_label": null, "nonprobe_mae_k_ge_4": 0.021, "frozen_gpu_h": 5.22, "frozen_runs": 60, "k8_saving_pct": -66.7},
-    "prior_plus_probe": {"recorded_missed": "0/8", "semi_unfrozen_missed": "0/2", "stress_cost_off": 16, "stress_wrong_label": 8, "nonprobe_mae_k_ge_4": 0.029, "frozen_gpu_h": 5.55, "frozen_runs": 60, "k8_saving_pct": -55.6},
-    "single_probe_full": {"recorded_missed": "0/8", "semi_unfrozen_missed": "0/2", "stress_cost_off": 16, "stress_wrong_label": 8, "nonprobe_mae_k_ge_4": 0.021, "frozen_gpu_h": 7.43, "frozen_runs": 85, "k8_saving_pct": -55.6},
-    "double_probe": {"recorded_missed": "0/8", "semi_unfrozen_missed": "0/2", "stress_cost_off": 8, "stress_wrong_label": 4, "nonprobe_mae_k_ge_4": 0.021, "frozen_gpu_h": 9.62, "frozen_runs": 110, "k8_saving_pct": -44.4},
-    "full_retraining": {"recorded_missed": "0/8", "semi_unfrozen_missed": "0/2", "stress_cost_off": 0, "stress_wrong_label": 0, "nonprobe_mae_k_ge_4": 0.000, "frozen_gpu_h": 13.07, "frozen_runs": 140, "k8_saving_pct": 0.0}
   },
   "table23_additional_checks": {
     "validation_locked_outside_erc": {

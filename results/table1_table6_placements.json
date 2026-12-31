@@ -1,5 +1,5 @@
 {
-  "description": "Published 5-seed placement results from Tables 1, 7, and 8 of the paper (W-F1 points).",
+  "description": "Published 5-seed placement results from Tables 1, 7, 8, and 9 of the paper (W-F1 points).",
   "table1_and_table6_placements": {
     "wavlm_clip_dynamic_contextualized": [
       {
@@ -232,5 +232,32 @@
     "published_external": {
       "SURE": {"IEMOCAP": 74.80, "MELD-F": 67.36, "n_runs": 10, "sd": null}
     }
+  },
+  "table9_interaction": {
+    "description": "Table 9: Interaction Delta_int (W-F1 points) with additive experts (five seeds).",
+    "cross_corpus_r": 0.96,
+    "cross_corpus": [
+      {"group": "Features", "setting": "SDT cache", "iemocap_s5": 0.47, "meld_p": 0.34, "ci_includes_zero": false},
+      {"group": "Features", "setting": "WavLM + CLIP", "iemocap_s5": 0.41, "meld_p": 0.29, "ci_includes_zero": false},
+      {"group": "Features", "setting": "Both LN", "iemocap_s5": 0.41, "meld_p": 0.29, "ci_includes_zero": false},
+      {"group": "Features", "setting": "Frozen attention", "iemocap_s5": 0.40, "meld_p": 0.31, "ci_includes_zero": false},
+      {"group": "Features", "setting": "Neither LN", "iemocap_s5": 0.38, "meld_p": 0.27, "ci_includes_zero": false},
+      {"group": "9-branch", "setting": "Plain + supervision", "iemocap_s5": 0.40, "meld_p": 0.28, "ci_includes_zero": false},
+      {"group": "9-branch", "setting": "Causal mask", "iemocap_s5": 0.40, "meld_p": 0.26, "ci_includes_zero": false},
+      {"group": "9-branch", "setting": "Plain experts", "iemocap_s5": 0.36, "meld_p": 0.27, "ci_includes_zero": false},
+      {"group": "Backbone", "setting": "Multimodal", "iemocap_s5": 0.38, "meld_p": 0.23, "ci_includes_zero": false},
+      {"group": "Backbone", "setting": "Omni-7B", "iemocap_s5": 0.36, "meld_p": 0.22, "ci_includes_zero": false},
+      {"group": "Backbone", "setting": "Text only", "iemocap_s5": 0.27, "meld_p": 0.20, "ci_includes_zero": false},
+      {"group": "Backbone", "setting": "EmoBERTa", "iemocap_s5": 0.24, "meld_p": 0.17, "ci_includes_zero": false},
+      {"group": "Backbone", "setting": "BiGRU + skip", "iemocap_s5": 0.24, "meld_p": 0.16, "ci_includes_zero": false},
+      {"group": "Backbone", "setting": "BiGRU", "iemocap_s5": 0.11, "meld_p": 0.10, "ci_includes_zero": true}
+    ],
+    "other_splits_and_visual": [
+      {"setting": "MELD-F, WavLM", "delta_int": 0.31, "input_phi": 66.65, "gate_phi": 67.23},
+      {"setting": "MELD-C, WavLM", "delta_int": 0.32, "input_phi": 66.62, "gate_phi": 67.21},
+      {"setting": "MELD-C, cache", "delta_int": 0.35, "input_phi": 65.94, "gate_phi": 66.58},
+      {"setting": "M3ED, CLIP", "delta_int": 0.36, "input_phi": 57.47, "gate_phi": 58.14},
+      {"setting": "M3ED, AffectDenseFace", "delta_int": 0.34, "input_phi": 57.12, "gate_phi": 57.76}
+    ]
   }
 }

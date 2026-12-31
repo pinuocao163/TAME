@@ -17,7 +17,7 @@
     "pooling": "cls",
     "dim": 1024,
     "max_length": 128,
-    "lr": 2e-5,
+    "lr": "same_as_model",
     "frozen": false
   },
   "chinese_roberta_wwm_ext": {
@@ -62,8 +62,6 @@
     "thinker_layer": 28,
     "pooling": "mean_tokens",
     "video_fps": 1.0,
-    "decoding": "greedy",
-    "unparseable_policy": "score_as_error",
     "frozen_head_experts": 8,
     "frozen_head_ungrouped": true,
     "lora": {

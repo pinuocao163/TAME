@@ -5,7 +5,7 @@ Supports:
     then export frozen CLS features (128 tokens, AdamW lr=2e-5, batch=16, 3 epochs).
   - chinese_roberta: Export frozen Chinese RoBERTa-wwm-ext CLS features for M3ED.
   - emoberta: Fine-tune EmoBERTa with speaker markers and up to 3 turns per side (256 tokens,
-    AdamW lr=1e-5, batch=16, 3 epochs) and export frozen CLS features (Figure 7a).
+    AdamW lr=1e-5, batch=16, 3 epochs) and export frozen CLS features (Table 9a).
   - wavlm: Average frozen WavLM-Large layer-24 hidden states over time (1024-d, 16 kHz).
   - clip: Average frozen CLIP ViT-L/14 CLS tokens sampled at 1 fps (short edge 224 px, center crop
     224x224, midpoint frame if clip < 1 s, zero fill on corrupt/missing media).
