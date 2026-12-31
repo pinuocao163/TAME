@@ -825,9 +825,26 @@ def cmd_design_summary(args):
 
     pubmed = data.get('table17_pubmed_rct')
     conll = data.get('table19_conll2003_ner_k8')
+    val_band_input = {
+        name: {
+            'score_type': 'relative_to_intact',
+            'encoder': kpath[name].get('encoder', 'unfrozen' if 'unfrozen' in name.lower() else 'frozen'),
+            'keeps_param_count': kpath[name].get('keeps_param_count', True),
+            'shared_upstream_source': kpath[name].get('shared_upstream_source', True),
+            'n_seeds': kpath[name].get('n_seeds', 5),
+            'reference_offset': valid.get('reference_offset'),
+            'Rel_singles': valid['Rel_val'],
+            'Nec_singles': valid['Nec_val'],
+            'Rel_all': valid['ctrl_Rel'],
+            'Nec_all': valid['ctrl_Nec'],
+        }
+        for name, valid in data.get('validation_locked_26_pathways', {}).items()
+        if name in kpath
+    }
 
     return {
         'table13_band_sensitivity': evaluate_band_sensitivity(kpath),
+        'table13_band_sensitivity_validation': evaluate_band_sensitivity(val_band_input) if val_band_input else None,
         'table14_designs': designs,
         'table14_totals': totals,
         'table15_joint_removals': joint_rows,

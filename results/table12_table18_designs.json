@@ -42,7 +42,12 @@
     "control_no_check": [35, 2.57, 18, 20, 0.037, 20, 19],
     "least_damage_first": [75, 5.82, 6, 7, 0.323, 21, 20],
     "least_damage_first_split_by_model": [75, 5.43, 7, 7, 0.217, 22, 21],
-    "full_protocol": [75, 5.28, 12, 12, 0.014, 22, 21]
+    "least_damage_first_split_mean_recovery": [75, 5.43, 7, 7, 0.025, 22, 21],
+    "full_protocol": [75, 5.28, 12, 12, 0.014, 22, 21],
+    "mean_recovery_notes_reported": {
+      "global_cost_error": 0.054,
+      "even_split_3_each": {"runs": 75, "agree_val": 22, "cost_error": 0.033, "max_error": 0.09}
+    }
   },
   "table12_validation_locked_reported": {
     "columns": ["decision_runs", "agree_val_full_retrain_of_30", "agree_test_full_retrain_of_30"],
@@ -59,12 +64,16 @@
     "prior_as_offset_with_probe_check": [95, 28, 26],
     "least_damage_first": [110, 29, 27],
     "least_damage_first_global": [110, 29, 27],
+    "least_damage_first_global_mean_recovery": [110, 29, 27],
     "least_damage_first_split_by_model": [110, 29, 27],
+    "least_damage_first_split_by_model_mean_recovery": [110, 30, 28],
     "short_fine_tuning_same_gpu_time": [110, 25, 23],
     "full_protocol": [110, 30, 28],
     "least_damage_first_test_frozen_reported": {
       "global": {"runs": 70, "wrong": 1, "max_error": 0.40},
-      "split_by_model": {"runs": 70, "wrong": 1, "max_error": 0.34}
+      "global_mean_recovery": {"runs": 70, "wrong": 1, "max_error": 0.34},
+      "split_by_model": {"runs": 70, "wrong": 1, "max_error": 0.34},
+      "split_by_model_mean_recovery": {"runs": 70, "wrong": 0, "max_error": 0.05}
     },
     "test_calibration_only_pathways": 12,
     "test_calibration_only_correct": {
@@ -79,10 +88,19 @@
     "total_decisions": 294,
     "plain_ablation_correct_pct": 61.9,
     "columns": ["control_correct_pct", "control_not_retrained_pct", "fixed_0.20_correct_pct"],
+    "0.00_control_correct_of_294": 270,
     "0.00": [91.8, 100.0, 77.2],
     "0.02": [99.0, 80.6, 82.3],
     "0.03": [100.0, 73.5, 85.0],
-    "0.05": [100.0, 61.9, 90.5]
+    "0.05": [100.0, 61.9, 90.5],
+    "validation_split_reported": {
+      "plain_ablation_correct_pct": 56.5,
+      "0.00_control_correct_of_294": 272,
+      "0.00": [92.5, 100.0, 76.2],
+      "0.03_control_errors": 2,
+      "0.05_control_errors": 0,
+      "0.05_fixed_0.20_err_pct": 7.5
+    }
   },
   "table14_designs": {
     "MELD-F_K4": {
@@ -346,6 +364,8 @@
     "runs_by_extra_probes": {"0": 115, "1": 150, "2": 175},
     "saved_pct_by_extra_probes": {"0": 38, "1": 19, "2": 5},
     "wrong_labels_of_54": {"0": 16, "1": 9, "2": 4, "3": 1, "full": 0},
+    "false_keep_drop_of_54": {"0": [12, 4], "1": [8, 1], "2": [4, 0], "3": [1, 0], "full": [0, 0]},
+    "false_keep_excess_over_probe_range": [0.09, 0.13],
     "design_ge_tau": 0,
     "full_retraining_runs": 185
   },
@@ -433,7 +453,30 @@
       "mean_of_21": [91.4, 17, 6.71, 22.0, 21.9, 19.9, 13.7],
       "mean_gpu_h_saved_pct": 20,
       "least_diff_of_462": 2,
-      "unretrained_mae_range": {"protocol": [0.014, 0.024], "least_split": [0.20, 0.27]}
+      "least_global_diff_of_462": 3,
+      "unretrained_mae_range": {
+        "protocol": [0.014, 0.024],
+        "least_split": [0.20, 0.27],
+        "least_split_mean_recovery": [0.022, 0.040],
+        "least_global_mean_recovery": [0.037, 0.072]
+      }
+    },
+    "two_least_damaging_mean_recovery_baseline": {
+      "accepted_8_kge4_mean_max": [0.031, 0.07],
+      "control_8_kge4_nonprobe_mean_max": [0.021, 0.04],
+      "non_shared_5_k4_n_other_pathways": 10,
+      "non_shared_5_k4_all_too_high": true,
+      "non_shared_5_k4_mean_max": [0.095, 0.12],
+      "non_shared_pair_diff_4_of_5_range": [0.01, 0.06],
+      "non_shared_s5_1utt_pair_diff": 0.11
+    },
+    "settled_test_8_accepted_models": {
+      "n_models": 8,
+      "total_settled": 27,
+      "dispensable_false_keep": [0, 14],
+      "needed_false_drop": [0, 13],
+      "ci95_upper_label_pct": 12.8,
+      "ci95_upper_model_pct": 37.0
     },
     "proposition2_excess_over_probe": {
       "n_structurally_valid_full_settings": 28,

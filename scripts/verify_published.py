@@ -295,12 +295,183 @@ def check_summary_replays():
     assert (t3_runs, round(t3_hrs, 2), t3_s_ok, t3_settled, round(float(np.mean(t3_errs)), 3), t3_val, t3_test) == (
         75, 5.28, 12, 12, 0.014, 22, 21
     ), f'Table 3 replay mismatch'
-    # Table 17: Least damage first (global max err 0.40 vs split by model max err 0.34) on frozen test scores
+
+    # Table 3 & Appendix D.3 mean-recovery baselines (split 0.025, global 0.054, even 3-each 0.033 max 0.09)
+    t3_budgets = {}
+    for m in frozen_models:
+        v = designs_raw['validation_locked_26_pathways'][m]
+        rel_v, nec_v = v['Rel_val'], v['Nec_val']
+        eta_v = round(v['ctrl_Rel'] - v['ctrl_Nec'], 2)
+        p_v = max(rel_v, key=rel_v.get)
+        if abs((rel_v[p_v] - nec_v[p_v]) - eta_v) <= 0.08 + 1e-9:
+            tr_v = {p_v} | {k for k, r in rel_v.items() if abs((r - eta_v) - 0.15) <= 0.05 + 1e-9}
+        else:
+            tr_v = set(rel_v)
+        t3_budgets[m] = len(tr_v) + 1
+    all_v_frz = sorted((designs_raw['validation_locked_26_pathways'][m]['Rel_val'][k], m, k)
+                       for m in frozen_models for k in designs_raw['validation_locked_26_pathways'][m]['Rel_val'])
+    t3_glob = {(m, k) for _, m, k in all_v_frz[:15]}
+    t3_split, t3_left = set(), 0
+    for m in frozen_models:
+        rel_v = designs_raw['validation_locked_26_pathways'][m]['Rel_val']
+        b = min(t3_budgets[m], len(rel_v))
+        t3_left += t3_budgets[m] - b
+        t3_split.update((m, k) for k in sorted(rel_v, key=rel_v.get)[:b])
+    t3_rem = sorted((designs_raw['validation_locked_26_pathways'][m]['Rel_val'][k], m, k)
+                    for m in frozen_models for k in designs_raw['validation_locked_26_pathways'][m]['Rel_val']
+                    if (m, k) not in t3_split)
+    t3_split.update((m, k) for _, m, k in t3_rem[:t3_left])
+    t3_even = {(m, k) for m in frozen_models
+               for k in sorted(designs_raw['validation_locked_26_pathways'][m]['Rel_val'],
+                               key=designs_raw['validation_locked_26_pathways'][m]['Rel_val'].get)[:3]}
+
+    def _eval_t3_mr(chosen):
+        v_ok = t_ok = s_ok = s_n = 0
+        errs = []
+        for m in frozen_models:
+            v = designs_raw['validation_locked_26_pathways'][m]
+            rel_v, nec_v, nec_t = v['Rel_val'], v['Nec_val'], kpath_raw[m]['Nec_singles']
+            tr = {k for k in rel_v if (m, k) in chosen}
+            off = float(np.mean([rel_v[k] - nec_v[k] for k in tr])) if tr else 0.0
+            for k in rel_v:
+                est = nec_v[k] if k in tr else rel_v[k] - off
+                v_ok += int((est >= 0.15 - 1e-9) == (nec_v[k] >= 0.15 - 1e-9))
+                t_ok += int((est >= 0.15 - 1e-9) == (nec_t[k] >= 0.15 - 1e-9))
+                if k not in tr:
+                    s_n += 1
+                    s_ok += int((est >= 0.15 - 1e-9) == (nec_v[k] >= 0.15 - 1e-9))
+                    errs.append(abs(est - nec_v[k]))
+        return s_ok, s_n, round(float(np.mean(errs)), 3), round(max(errs), 2), v_ok, t_ok
+
+    assert _eval_t3_mr(t3_split) == (7, 7, 0.025, 0.06, 22, 21), 'Table 3 split+mean_rec mismatch'
+    assert _eval_t3_mr(t3_glob)[2] == 0.054, 'Table 3 global+mean_rec error mismatch'
+    assert (_eval_t3_mr(t3_even)[2], _eval_t3_mr(t3_even)[3], _eval_t3_mr(t3_even)[4]) == (0.033, 0.09, 22)
+
+    # Table 17: Least damage first (global vs split by model, raw & + mean recovery) on frozen test + val-locked
     all_frz_t = sorted((kpath_raw[m]['Rel_singles'][k], m, k) for m in frozen_models for k in kpath_raw[m]['Rel_singles'])
     glob_tr = {(m, k) for _, m, k in all_frz_t[:14]}
     glob_max = max(abs(kpath_raw[m]['Rel_singles'][k] - kpath_raw[m]['Nec_singles'][k])
                    for m in frozen_models for k in kpath_raw[m]['Rel_singles'] if (m, k) not in glob_tr)
     assert _approx(glob_max, 0.40, 1e-6), f'Table 17 global least-damage max error mismatch: {glob_max}'
+    glob_mr_wrong, glob_mr_max = 0, 0.0
+    for m in frozen_models:
+        rel_t, nec_t = kpath_raw[m]['Rel_singles'], kpath_raw[m]['Nec_singles']
+        tr = {k for k in rel_t if (m, k) in glob_tr}
+        off = float(np.mean([rel_t[k] - nec_t[k] for k in tr])) if tr else 0.0
+        for k in set(rel_t) - tr:
+            glob_mr_wrong += int(((rel_t[k] - off) >= 0.15 - 1e-9) != (nec_t[k] >= 0.15 - 1e-9))
+            glob_mr_max = max(glob_mr_max, abs((rel_t[k] - off) - nec_t[k]))
+    assert (glob_mr_wrong, round(glob_mr_max, 2)) == (1, 0.34), 'Table 17 global+mean_rec mismatch'
+    split_mr_wrong, split_mr_max = 0, 0.0
+    for m in frozen_models:
+        rel_t, nec_t = kpath_raw[m]['Rel_singles'], kpath_raw[m]['Nec_singles']
+        eta_t = round(kpath_raw[m]['Rel_all'] - kpath_raw[m]['Nec_all'], 2)
+        prior_t = kpath_raw[m]['reference_offset']
+        p_t = max(rel_t, key=rel_t.get)
+        pass_p = abs((rel_t[p_t] - nec_t[p_t]) - prior_t) <= 0.08 + 1e-9
+        acc_t = pass_p and abs((rel_t[p_t] - nec_t[p_t]) - eta_t) <= 0.08 + 1e-9
+        b_t = (len({p_t} | {k for k, r in rel_t.items() if abs((r - eta_t) - 0.15) <= 0.05 + 1e-9}) + 1) if acc_t else min(len(rel_t) + int(pass_p), len(rel_t))
+        tr = set(sorted(rel_t, key=rel_t.get)[:b_t])
+        off = float(np.mean([rel_t[k] - nec_t[k] for k in tr])) if tr else 0.0
+        for k in set(rel_t) - tr:
+            split_mr_wrong += int(((rel_t[k] - off) >= 0.15 - 1e-9) != (nec_t[k] >= 0.15 - 1e-9))
+            split_mr_max = max(split_mr_max, abs((rel_t[k] - off) - nec_t[k]))
+    assert split_mr_wrong == 0 and _approx(split_mr_max, 0.045, 1e-6), f'Table 17 split+mean_rec mismatch: {(split_mr_wrong, split_mr_max)}'
+    # Table 17 validation-locked split + mean recovery = 30/30 val, 28/30 test
+    val_mr_v = val_mr_t = 0
+    for m, v in designs_raw['validation_locked_26_pathways'].items():
+        rel_v, nec_v, nec_t = v['Rel_val'], v['Nec_val'], kpath_raw[m]['Nec_singles']
+        eta_v, prior_v = round(v['ctrl_Rel'] - v['ctrl_Nec'], 2), v['reference_offset']
+        p_v = max(rel_v, key=rel_v.get)
+        pass_p = abs((rel_v[p_v] - nec_v[p_v]) - prior_v) <= 0.08 + 1e-9
+        acc_v = pass_p and abs((rel_v[p_v] - nec_v[p_v]) - eta_v) <= 0.08 + 1e-9
+        b_v = (len({p_v} | {k for k, r in rel_v.items() if abs((r - eta_v) - 0.15) <= 0.05 + 1e-9}) + 1) if acc_v else min(len(rel_v) + int(pass_p), len(rel_v))
+        tr = set(sorted(rel_v, key=rel_v.get)[:b_v])
+        off = float(np.mean([rel_v[k] - nec_v[k] for k in tr])) if tr else 0.0
+        for k in rel_v:
+            est = nec_v[k] if k in tr else rel_v[k] - off
+            val_mr_v += int((est >= 0.15 - 1e-9) == (nec_v[k] >= 0.15 - 1e-9))
+            val_mr_t += int((est >= 0.15 - 1e-9) == (nec_t[k] >= 0.15 - 1e-9))
+    assert (val_mr_v, val_mr_t) == (30, 28), f'Table 17 val split+mean_rec mismatch: {(val_mr_v, val_mr_t)}'
+
+    # Appendix D.3 validation-split 294-decision band sensitivity
+    val_band = des['table13_band_sensitivity_validation']
+    assert val_band['total_decisions'] == 294 and val_band['plain_ablation_correct_pct'] == 56.5
+    assert val_band['bands']['0.00']['control_correct'] == 272 and val_band['bands']['0.00']['control_correct_pct'] == 92.5
+    assert val_band['bands']['0.00']['fixed_correct_pct'] == 76.2
+    assert val_band['bands']['0.03']['control_correct'] == 292 and val_band['bands']['0.03']['control_correct_pct'] == 99.3
+    assert val_band['bands']['0.05']['control_correct'] == 294 and val_band['bands']['0.05']['control_correct_pct'] == 100.0
+    assert val_band['bands']['0.05']['fixed_correct_pct'] == 92.5
+
+    # Table 21 false keep / false drop split (12/4, 8/1, 4/0, 1/0) & 8 accepted models settled test (27/27; 0/14 keep, 0/13 drop)
+    ot_map = {k: (designs_raw[k]['Rel_singles'], designs_raw[k]['Nec_singles'],
+                  round(designs_raw[k]['Rel_all'] - designs_raw[k]['Nec_all'], 2))
+              for k in ('table16_dialogue_acts', 'table17_pubmed_rct', 'table19_conll2003_ner_k8')}
+    stress_models = [((kpath_raw[m]['Rel_singles'], kpath_raw[m]['Nec_singles'],
+                       round(kpath_raw[m]['Rel_all'] - kpath_raw[m]['Nec_all'], 2)),
+                      designs_raw['table14_designs'][m]['protocol_drop'])
+                     for m in frozen_models[:4]] + [
+        (ot_map[k], designs_raw[k]['protocol_drop']) for k in ('table16_dialogue_acts', 'table17_pubmed_rct', 'table19_conll2003_ner_k8')
+    ]
+    fk_c, fd_c = [0] * 4, [0] * 4
+    for (rel_s, _, eta_s), drop_s in stress_models:
+        p_s = max(rel_s, key=rel_s.get)
+        rem_s = set(rel_s) - {p_s}
+        corr_s = {k: round(rel_s[k] - eta_s, 2) for k in rem_s}
+        cal_s = sorted([k for k in rel_s if k in rem_s and k not in drop_s.split('+') and abs(corr_s[k] - 0.15) > 0.05 + 1e-9],
+                       key=lambda k: abs(corr_s[k] - 0.15))
+        for pr in range(4):
+            for k in cal_s[pr:]:
+                pk = corr_s[k] >= 0.15 - 1e-9
+                for sh in (-0.15, 0.15):
+                    tk = (corr_s[k] + sh) >= 0.15 - 1e-9
+                    fk_c[pr] += int(pk and not tk)
+                    fd_c[pr] += int((not pk) and tk)
+    assert list(zip(fk_c, fd_c)) == [(12, 4), (8, 1), (4, 0), (1, 0)], f'Table 21 false keep/drop mismatch: {list(zip(fk_c, fd_c))}'
+
+    # Appendix D.5: two-least-damaging mean-recovery baseline (8 accepted K>=4 & 5 non-shared K=4) + 27 settled test labels
+    qwen_d = designs_raw['table23_additional_checks']['decoder_only_qwen25_1_5b_pubmed_rct']
+    acc8_models = {m: (kpath_raw[m]['Rel_singles'], kpath_raw[m]['Nec_singles'],
+                       round(kpath_raw[m]['Rel_all'] - kpath_raw[m]['Nec_all'], 2)) for m in frozen_models[:4]}
+    acc8_models.update(ot_map)
+    acc8_models['Qwen2.5-1.5B'] = ({k: v['Rel'] for k, v in qwen_d['groups'].items()},
+                                   {k: v['Nec'] for k, v in qwen_d['groups'].items()}, qwen_d['eta'])
+    s_need = s_disp = s_fk = s_fd = 0
+    two_l_acc, ctrl_acc = [], []
+    for rel_s, nec_s, eta_s in acc8_models.values():
+        p_s = max(rel_s, key=rel_s.get)
+        ks = sorted(rel_s, key=rel_s.get)
+        off2 = float(np.mean([rel_s[k] - nec_s[k] for k in ks[:2]]))
+        two_l_acc.extend(abs((rel_s[k] - off2) - nec_s[k]) for k in ks[2:])
+        ctrl_acc.extend(abs((rel_s[k] - eta_s) - nec_s[k]) for k in rel_s if k != p_s)
+        for k in rel_s:
+            if k != p_s and abs(round(rel_s[k] - eta_s, 2) - 0.15) > 0.05 + 1e-9:
+                pk, tk = (round(rel_s[k] - eta_s, 2) >= 0.15 - 1e-9), (nec_s[k] >= 0.15 - 1e-9)
+                if tk:
+                    s_need += 1; s_fd += int(not pk)
+                else:
+                    s_disp += 1; s_fk += int(pk)
+    assert (s_need, s_disp, s_fk, s_fd) == (13, 14, 0, 0)
+    assert (round(float(np.mean(two_l_acc)), 3), round(max(two_l_acc), 2)) == (0.031, 0.07)
+    assert (round(float(np.mean(ctrl_acc)), 3), round(max(ctrl_acc), 2)) == (0.021, 0.04)
+    unfr_raw = designs_raw['table12_layerwise_unfreezing_meld_k4']
+    ns5_models = [
+        (kpath_raw['S5_1utt_K4']['Rel_singles'], kpath_raw['S5_1utt_K4']['Nec_singles']),
+        (kpath_raw['MELD-F_unfrozen_K4']['Rel_singles'], kpath_raw['MELD-F_unfrozen_K4']['Nec_singles']),
+        (kpath_raw['S5_unfrozen_K4']['Rel_singles'], kpath_raw['S5_unfrozen_K4']['Nec_singles']),
+        (dict(zip(('r', 'e', 'f', 'v'), unfr_raw['top_4']['Rel'])), dict(zip(('r', 'e', 'f', 'v'), unfr_raw['top_4']['Nec']))),
+        (dict(zip(('r', 'e', 'f', 'v'), unfr_raw['top_8']['Rel'])), dict(zip(('r', 'e', 'f', 'v'), unfr_raw['top_8']['Nec']))),
+    ]
+    ns5_signed, ns5_diffs = [], []
+    for rel_s, nec_s in ns5_models:
+        ks = sorted(rel_s, key=rel_s.get)
+        r0, r1 = rel_s[ks[0]] - nec_s[ks[0]], rel_s[ks[1]] - nec_s[ks[1]]
+        ns5_diffs.append(round(abs(r0 - r1), 2))
+        off2 = 0.5 * (r0 + r1)
+        ns5_signed.extend((rel_s[k] - off2) - nec_s[k] for k in ks[2:])
+    assert len(ns5_signed) == 10 and all(x > 0 for x in ns5_signed)
+    assert (round(float(np.mean(ns5_signed)), 3), round(max(ns5_signed), 2)) == (0.095, 0.12)
+    assert ns5_diffs[0] == 0.11 and max(ns5_diffs[1:]) <= 0.06 and min(ns5_diffs[1:]) >= 0.01
 
     # Table 19 & Appendix A.4: joint-pair MAE (0.023, max 0.05) and additive-gradient implied values (-0.29, -0.54)
     assert _approx(des['table15_k4_pair_mae'], 0.023, 0.001)
@@ -311,8 +482,9 @@ def check_summary_replays():
         imp = additive_gradient_implied_all(single_recs, pair_recs)['implied_all']
         assert _approx(imp, expected_imp, 1e-6), f'Appendix A.4 implied_all mismatch on {m_name}: {imp}'
 
-    # Table 22: 21-threshold sweep on validation-locked 22 frozen pathways
-    t22_runs, t22_prot_ok, t22_least_diff = [], 0, 0
+    # Table 22: 21-threshold sweep on validation-locked 22 frozen pathways (incl. split & global mean recovery)
+    t22_runs, t22_prot_ok, t22_least_diff, t22_glob_diff = [], 0, 0, 0
+    t22_split_mr_maes, t22_glob_mr_maes = [], []
     for ti in range(5, 26):
         tau_i = ti / 100.0
         r_tot, budgets = 0, {}
@@ -326,8 +498,7 @@ def check_summary_replays():
             tr_v = ({probe_v} | {k for k, c in est_v.items() if abs(c - tau_i) <= 0.05 + 1e-9}) if acc_v else set(rel_v)
             budgets[m] = len(tr_v) + 1
             r_tot += 5 * budgets[m]
-            t22_prot_ok += sum((nec_v[k] if k in tr_v else est_v[k]) >= tau_i - 1e-9 == (nec_v[k] >= tau_i - 1e-9)
-                               if False else (((nec_v[k] if k in tr_v else est_v[k]) >= tau_i - 1e-9) == (nec_v[k] >= tau_i - 1e-9))
+            t22_prot_ok += sum((((nec_v[k] if k in tr_v else est_v[k]) >= tau_i - 1e-9) == (nec_v[k] >= tau_i - 1e-9))
                                for k in rel_v)
         chosen, leftover = set(), 0
         for m in frozen_models:
@@ -339,15 +510,34 @@ def check_summary_replays():
                      for m in frozen_models for k in designs_raw['validation_locked_26_pathways'][m]['Rel_val']
                      if (m, k) not in chosen)
         chosen.update((m, k) for _, m, k in rem[:leftover])
+        all_t22 = sorted((designs_raw['validation_locked_26_pathways'][m]['Rel_val'][k], m, k)
+                         for m in frozen_models for k in designs_raw['validation_locked_26_pathways'][m]['Rel_val'])
+        chosen_g = {(m, k) for _, m, k in all_t22[:sum(budgets.values())]}
+        es_mr, eg_mr = [], []
         for m in frozen_models:
             v = designs_raw['validation_locked_26_pathways'][m]
-            for k in v['Rel_val']:
-                pred_l = (v['Nec_val'][k] if (m, k) in chosen else v['Rel_val'][k]) >= tau_i - 1e-9
-                t22_least_diff += int(pred_l != (v['Nec_val'][k] >= tau_i - 1e-9))
+            rel_v, nec_v = v['Rel_val'], v['Nec_val']
+            trs = {k for k in rel_v if (m, k) in chosen}
+            trg = {k for k in rel_v if (m, k) in chosen_g}
+            offs = float(np.mean([rel_v[k] - nec_v[k] for k in trs])) if trs else 0.0
+            offg = float(np.mean([rel_v[k] - nec_v[k] for k in trg])) if trg else 0.0
+            for k in rel_v:
+                pred_l = (nec_v[k] if k in trs else rel_v[k]) >= tau_i - 1e-9
+                pred_lg = (nec_v[k] if k in trg else rel_v[k] - offg) >= tau_i - 1e-9
+                t22_least_diff += int(pred_l != (nec_v[k] >= tau_i - 1e-9))
+                t22_glob_diff += int(pred_lg != (nec_v[k] >= tau_i - 1e-9))
+                if k not in trs:
+                    es_mr.append(abs((rel_v[k] - offs) - nec_v[k]))
+                if k not in trg:
+                    eg_mr.append(abs((rel_v[k] - offg) - nec_v[k]))
+        t22_split_mr_maes.append(float(np.mean(es_mr)))
+        t22_glob_mr_maes.append(float(np.mean(eg_mr)))
         t22_runs.append(r_tot)
-    assert t22_prot_ok == 22 * 21 and t22_least_diff == 2
+    assert t22_prot_ok == 22 * 21 and t22_least_diff == 2 and t22_glob_diff == 3
     assert [t22_runs[i] for i in (0, 5, 10, 15, 20)] == [95, 100, 75, 85, 95]
     assert _approx(float(np.mean(t22_runs)), 91.4, 0.1)
+    assert (round(min(t22_split_mr_maes), 3), round(max(t22_split_mr_maes), 3)) == (0.022, 0.040)
+    assert (round(min(t22_glob_mr_maes), 3), round(max(t22_glob_mr_maes), 3)) == (0.037, 0.072)
 
     # Proposition 2(iii): max excess recovery over probe across 28 structurally valid settings = 0.03 (above zero in 8)
     checks_raw = _load('table11_check_28_settings.json')
@@ -370,7 +560,10 @@ def check_summary_replays():
         'table11a_control_mae': round(all_bias['shared']['mae'], 3),
         'table12_ranking_pairs_accepted': '33/33',
         'fig6_four_path_n': fp_row['n'],
-        'app_d3_band_294_decisions': {k: v['control_correct_pct'] for k, v in band['bands'].items()},
+        'app_d3_band_294_decisions': {
+            'test': {k: v['control_correct_pct'] for k, v in band['bands'].items()},
+            'validation': {k: v['control_correct_pct'] for k, v in val_band['bands'].items()},
+        },
         'table15a_check_35_settings': {'accepted': n_acc, 'rejected': n_rej,
                                        'sweep_06_07_08_10': [sweep[t]['combined_accepted'] for t in ('0.06', '0.07', '0.08', '0.10')]},
         'table15b_kge4_control_mae_max': [
@@ -378,11 +571,16 @@ def check_summary_replays():
             round(kge4_acc['offsets']['control']['max_err'], 2),
         ],
         'validation_locked_table17_full_protocol': {'agree_val': '30/30', 'agree_test': '28/30', 'runs': tot_runs,
-                                                    'least_global_max_err': round(glob_max, 2)},
+                                                    'least_global_max_err': round(glob_max, 2),
+                                                    'least_global_mr_max_err': round(glob_mr_max, 2),
+                                                    'least_split_mr_val_test': f'{val_mr_v}/{val_mr_t}'},
         'table18_all_7_designs_match': True,
         'table19_k4_pair_mae_and_a4_implied': {'pair_mae': round(des['table15_k4_pair_mae'], 3), 'MELD-F': -0.29, 'S5': -0.54},
+        'table21_false_keep_drop_0_to_3': [f'{fk}/{fd}' for fk, fd in zip(fk_c, fd_c)],
+        'two_least_damaging_baseline': {'accepted_8_mean_max': [0.031, 0.07], 'non_shared_5_mean_max': [0.095, 0.12]},
         'table22_21_thresholds': {'runs_05_10_15_20_25': [95, 100, 75, 85, 95], 'mean_runs': round(float(np.mean(t22_runs)), 1),
-                                  'prot_agree': '462/462', 'least_diff': '2/462'},
+                                  'prot_agree': '462/462', 'least_split_diff': '2/462', 'least_global_diff': '3/462',
+                                  'split_mr_mae': [0.022, 0.040], 'global_mr_mae': [0.037, 0.072]},
         'prop2_iii_excess_over_probe': {'n_settings': len(excesses), 'nu': 0.03, 'n_above_zero': 8},
     }
 
