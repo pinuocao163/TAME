@@ -16,35 +16,77 @@ def macro_f1_from_counts(labels, preds):
     return float(f1_score(labels, preds, average='macro', zero_division=0) * 100.0)
 
 
+def _extract_bio_spans(tag_seq):
+    found = set()
+    start, active = 0, ''
+    for pos, label in enumerate([*tag_seq, 'O']):
+        prefix, _, entity = label.partition('-')
+        if prefix == 'I' and entity == active:
+            continue
+        if active:
+            found.add((start, pos, active))
+        start, active = pos, entity
+    return found
+
+
+def _group_entity_sentences(records):
+    """Join windowed NER records into whole-sentence records ordered by sentence ID."""
+    sentences = {}
+    for idx, record in enumerate(records):
+        rec_id = record.get('id', idx)
+        if isinstance(rec_id, (tuple, list)) and len(rec_id) == 2:
+            sentence, start = rec_id[0], rec_id[1]
+        else:
+            sentence, start = rec_id, 0
+        key = str(sentence)
+        win_map = sentences.setdefault(key, {})
+        if start in win_map:
+            raise ValueError(f'Duplicate window offset {start!r} for sentence {key!r}')
+        win_map[start] = record
+    grouped = []
+    for key in sorted(sentences):
+        gold, pred = [], []
+        for _, record in sorted(sentences[key].items()):
+            gold.extend(record['labels'])
+            pred.extend(record['preds'])
+        grouped.append({'id': key, 'labels': gold, 'preds': pred})
+    return grouped
+
+
 def entity_f1_from_windows(records, label_names):
     """Micro F1 of exact BIO spans, joining the windows of each original sentence."""
-    def spans(labels):
-        found = set()
-        start, active = 0, ''
-        for pos, label in enumerate([*labels, 'O']):
-            prefix, _, entity = label.partition('-')
-            if prefix == 'I' and entity == active:
-                continue
-            if active:
-                found.add((start, pos, active))
-            start, active = pos, entity
-        return found
-
-    sentences = {}
-    for record in records:
-        sentence, start = record['id']
-        sentences.setdefault(sentence, {})[start] = record
     tp = gold_n = pred_n = 0
-    for windows in sentences.values():
-        gold, pred = [], []
-        for _, record in sorted(windows.items()):
-            gold.extend(label_names[i] for i in record['labels'])
-            pred.extend(label_names[i] for i in record['preds'])
-        gold, pred = spans(gold), spans(pred)
+    for rec in _group_entity_sentences(records):
+        gold = _extract_bio_spans([label_names[i] for i in rec['labels']])
+        pred = _extract_bio_spans([label_names[i] for i in rec['preds']])
         tp += len(gold & pred)
         gold_n += len(gold)
         pred_n += len(pred)
     return 200.0 * tp / (gold_n + pred_n) if gold_n + pred_n else 0.0
+
+
+def _precompute_entity_stats(seed_records, label_names):
+    """Extract per-sentence exact BIO span (tp, gold_n, pred_n) arrays."""
+    n_sent = len(seed_records)
+    tp = np.zeros(n_sent, dtype=np.float64)
+    gold_n = np.zeros(n_sent, dtype=np.float64)
+    pred_n = np.zeros(n_sent, dtype=np.float64)
+    for d, rec in enumerate(seed_records):
+        if 'labels' not in rec or 'preds' not in rec:
+            raise ValueError('Entity-level F1 requires token-level labels and preds (not confusion matrices)')
+        gold = _extract_bio_spans([label_names[i] for i in rec['labels']])
+        pred = _extract_bio_spans([label_names[i] for i in rec['preds']])
+        tp[d] = len(gold & pred)
+        gold_n[d] = len(gold)
+        pred_n[d] = len(pred)
+    return tp, gold_n, pred_n
+
+
+def _entity_f1_from_stats(stats, weights):
+    tp, gold_n, pred_n = stats
+    tp_s = float(weights @ tp)
+    denom = float(weights @ gold_n + weights @ pred_n)
+    return (200.0 * tp_s / denom) if denom > 0.0 else 0.0
 
 
 def _flatten_dialogues(dialogue_records, idx=None):
@@ -170,68 +212,169 @@ def _num_dialogues(seed_records):
 
 
 def align_dialogue_records(records_by_arm):
-    """Put every seed and arm in the same dialogue order before paired resampling."""
+    """Align every arm in matching dialogue order for each seed before paired resampling.
+
+    Within each seed, every arm must contain the exact same dialogue IDs (paired across arms).
+    Across seeds, dialogue IDs may either be identical (fixed test/validation splits) or differ
+    per seed (e.g., IEMOCAP 108/12 and MELD-P 1,037/115 per-seed validation splits; Appendix B.1).
+    """
     first_arm = next(iter(records_by_arm.values()))
-    if not first_arm or not _num_dialogues(first_arm[0]):
+    if not first_arm:
         raise ValueError('Paired comparisons require at least one seed and one dialogue')
     n_seeds = len(first_arm)
-    n_dialogues = _num_dialogues(first_arm[0])
-    expected_ids = None
-    uses_ids = None
-    aligned = {}
     for arm, seeds in records_by_arm.items():
         if len(seeds) != n_seeds:
             raise ValueError(f'Arm {arm!r} has a different seed count')
-        aligned[arm] = []
-        for records in seeds:
+    aligned = {arm: [] for arm in records_by_arm}
+    uses_ids = None
+    positional_n_dialogues = None
+    for s in range(n_seeds):
+        expected_ids_s = None
+        expected_len_s = None
+        for arm, seeds in records_by_arm.items():
+            records = seeds[s]
             if isinstance(records, dict) and 'confusion_matrices' in records:
                 records = [{'id': key, 'cm': cm} for key, cm in records['confusion_matrices'].items()]
-            if len(records) != n_dialogues:
-                raise ValueError(f'Arm {arm!r} has a different dialogue count')
+            n_cur = len(records)
+            if n_cur == 0:
+                raise ValueError('Paired comparisons require at least one seed and one dialogue')
+            if expected_len_s is None:
+                expected_len_s = n_cur
+            elif n_cur != expected_len_s:
+                raise ValueError(f'Arm {arm!r} has a different dialogue count on seed index {s}')
             ids = [str(record['id']) for record in records if 'id' in record]
             if uses_ids is None:
                 uses_ids = bool(ids)
             if uses_ids:
+                if len(ids) != n_cur:
+                    raise ValueError(f'Arm {arm!r} has missing dialogue IDs on seed index {s}')
                 by_id = dict(zip(ids, records))
-                if len(by_id) != n_dialogues:
-                    raise ValueError(f'Arm {arm!r} has missing or duplicate dialogue IDs')
-                if expected_ids is None:
-                    expected_ids = sorted(by_id)
-                if set(by_id) != set(expected_ids):
-                    raise ValueError(f'Arm {arm!r} has different dialogue IDs')
-                records = [by_id[key] for key in expected_ids]
-            elif ids:
-                raise ValueError('Provide dialogue IDs in every arm or supply identical positional ordering')
+                if len(by_id) != n_cur:
+                    raise ValueError(f'Arm {arm!r} has duplicate dialogue IDs on seed index {s}')
+                if expected_ids_s is None:
+                    expected_ids_s = sorted(by_id)
+                elif set(by_id) != set(expected_ids_s):
+                    raise ValueError(f'Arm {arm!r} has different dialogue IDs on seed index {s}')
+                records = [by_id[key] for key in expected_ids_s]
+            else:
+                if ids:
+                    raise ValueError('Provide dialogue IDs in every arm or supply identical positional ordering')
+                if positional_n_dialogues is None:
+                    positional_n_dialogues = n_cur
+                elif n_cur != positional_n_dialogues:
+                    raise ValueError('Positional alignment without dialogue IDs requires identical dialogue counts across seeds')
             aligned[arm].append(records)
     return aligned
 
 
-def paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0.05, seed=42):
-    """Paired whole-dialogue bootstrap CI (10,000 draws, Appendix B.2)."""
-    arms = list(weights.keys())
-    records_by_arm = align_dialogue_records({a: records_by_arm[a] for a in arms})
-    rng = np.random.RandomState(seed)
-    n_seeds = len(records_by_arm[arms[0]])
-    n_dlg = _num_dialogues(records_by_arm[arms[0]][0])
-    n_classes = _infer_n_classes({a: records_by_arm[a] for a in arms})
-    stats = {a: [_precompute_dialogue_stats(s, n_classes) for s in records_by_arm[a]] for a in arms}
+def _build_dialogue_union_index(aligned_arms):
+    """Return (n_union, seed_union_indices, shared_across_seeds) for whole-unit bootstrap resampling.
 
-    def _eval(dlg_w, seed_indices):
+    When every seed shares the exact same dialogue IDs, returns (n_dlg, None, True) so bootstrap
+    draws use one shared count vector across all arms and seeds. When validation splits vary per
+    seed (e.g., IEMOCAP 108/12 per seed), returns the sorted union of unique dialogue IDs across
+    seeds and per-seed index arrays into that union so every shared dialogue still receives the
+    exact same bootstrap multiplicity across all arms and seeds.
+    """
+    first_arm = next(iter(aligned_arms.values()))
+    n_seeds = len(first_arm)
+    seed_ids = [
+        [str(rec['id']) for rec in recs] if (recs and 'id' in recs[0]) else None
+        for recs in first_arm
+    ]
+    if all(ids is None for ids in seed_ids):
+        return len(first_arm[0]), None, True
+    if any(ids is None for ids in seed_ids):
+        raise ValueError('Provide dialogue IDs in every seed or omit them everywhere')
+    if all(ids == seed_ids[0] for ids in seed_ids[1:]):
+        return len(seed_ids[0]), None, True
+    union_ids = sorted({uid for ids in seed_ids for uid in ids})
+    id_to_pos = {uid: idx for idx, uid in enumerate(union_ids)}
+    seed_union_indices = [
+        np.asarray([id_to_pos[uid] for uid in ids], dtype=np.int64)
+        for ids in seed_ids
+    ]
+    return len(union_ids), seed_union_indices, False
+
+
+def _draw_union_counts(rng, n_union, seed_union_indices, active_seeds):
+    """Sample whole-unit multiplicities over the dialogue union, ensuring every active seed is non-empty."""
+    unique_active = set(active_seeds)
+    for _ in range(128):
+        draws = rng.randint(0, n_union, size=n_union)
+        counts = np.bincount(draws, minlength=n_union).astype(np.float64)
+        if all(counts[seed_union_indices[s]].sum() > 0.0 for s in unique_active):
+            return counts
+    # Fallback only for degenerate cases (e.g., 1-dialogue seed in a huge union): ensure positive mass per seed.
+    draws = rng.randint(0, n_union, size=n_union)
+    counts = np.bincount(draws, minlength=n_union).astype(np.float64)
+    for s in unique_active:
+        idx = seed_union_indices[s]
+        if counts[idx].sum() == 0.0:
+            counts[idx[rng.randint(0, len(idx))]] = 1.0
+    return counts
+
+
+def _prepare_metric_records_and_stats(records_by_arm, metric='wf1', label_names=None):
+    """Align arms and precompute per-unit sufficient statistics for W-F1 or sentence-level entity F1."""
+    if metric not in ('wf1', 'entity_f1'):
+        raise ValueError(f'Unsupported bootstrap metric: {metric!r}')
+    if metric == 'entity_f1':
+        if not label_names:
+            raise ValueError('metric="entity_f1" requires label_names (BIO tag strings ordered by label ID)')
+        grouped = {
+            arm: [_group_entity_sentences(seed_recs) for seed_recs in seeds]
+            for arm, seeds in records_by_arm.items()
+        }
+        aligned = align_dialogue_records(grouped)
+        stats = {
+            arm: [_precompute_entity_stats(seed_recs, label_names) for seed_recs in seeds]
+            for arm, seeds in aligned.items()
+        }
+        score_fn = _entity_f1_from_stats
+    else:
+        aligned = align_dialogue_records(records_by_arm)
+        n_classes = _infer_n_classes(aligned)
+        stats = {
+            arm: [_precompute_dialogue_stats(seed_recs, n_classes) for seed_recs in seeds]
+            for arm, seeds in aligned.items()
+        }
+        score_fn = _wf1_from_stats
+    return aligned, stats, score_fn
+
+
+def paired_contrast_bootstrap_ci(
+    records_by_arm, weights, n_draws=10000, alpha=0.05, seed=42, metric='wf1', label_names=None
+):
+    """Paired whole-dialogue (or whole-sentence for entity_f1) bootstrap CI (10,000 draws, Appendix B.2)."""
+    arms = list(weights.keys())
+    aligned, stats, score_fn = _prepare_metric_records_and_stats(
+        {a: records_by_arm[a] for a in arms}, metric=metric, label_names=label_names
+    )
+    rng = np.random.RandomState(seed)
+    n_seeds = len(aligned[arms[0]])
+    n_union, seed_union_indices, shared_across_seeds = _build_dialogue_union_index(aligned)
+
+    def _eval(u_weights, seed_indices):
         total = 0.0
         for s in seed_indices:
+            w_s = u_weights if shared_across_seeds else u_weights[seed_union_indices[s]]
             val = 0.0
             for a, w in weights.items():
-                val += w * _wf1_from_stats(stats[a][s], dlg_w)
+                val += w * score_fn(stats[a][s], w_s)
             total += val
         return total / float(len(seed_indices))
 
-    ones = np.ones(n_dlg, dtype=np.float64)
-    point = _eval(ones, range(n_seeds))
-    diffs = np.empty(n_draws, dtype=np.float64)
+    ones = np.ones(n_union, dtype=np.float64)
     all_seeds = list(range(n_seeds))
+    point = _eval(ones, all_seeds)
+    diffs = np.empty(n_draws, dtype=np.float64)
     for k in range(n_draws):
-        draws = rng.randint(0, n_dlg, size=n_dlg)
-        counts = np.bincount(draws, minlength=n_dlg).astype(np.float64)
+        if shared_across_seeds:
+            draws = rng.randint(0, n_union, size=n_union)
+            counts = np.bincount(draws, minlength=n_union).astype(np.float64)
+        else:
+            counts = _draw_union_counts(rng, n_union, seed_union_indices, all_seeds)
         diffs[k] = _eval(counts, all_seeds)
 
     lo, hi = np.percentile(diffs, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
@@ -239,32 +382,38 @@ def paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0
     return {'mean': float(point), 'ci_low': float(lo), 'ci_high': float(hi), 'se': se}
 
 
-def crossed_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=0.05, seed=42):
-    """Crossed bootstrap CI resampling both dialogues and seed indices independently (Appendix B.2)."""
+def crossed_contrast_bootstrap_ci(
+    records_by_arm, weights, n_draws=10000, alpha=0.05, seed=42, metric='wf1', label_names=None
+):
+    """Crossed bootstrap CI resampling both dialogues/sentences and seed indices independently (Appendix B.2)."""
     arms = list(weights.keys())
-    records_by_arm = align_dialogue_records({a: records_by_arm[a] for a in arms})
+    aligned, stats, score_fn = _prepare_metric_records_and_stats(
+        {a: records_by_arm[a] for a in arms}, metric=metric, label_names=label_names
+    )
     rng = np.random.RandomState(seed)
-    n_seeds = len(records_by_arm[arms[0]])
-    n_dlg = _num_dialogues(records_by_arm[arms[0]][0])
-    n_classes = _infer_n_classes({a: records_by_arm[a] for a in arms})
-    stats = {a: [_precompute_dialogue_stats(s, n_classes) for s in records_by_arm[a]] for a in arms}
+    n_seeds = len(aligned[arms[0]])
+    n_union, seed_union_indices, shared_across_seeds = _build_dialogue_union_index(aligned)
 
-    def _eval(dlg_w, seed_indices):
+    def _eval(u_weights, seed_indices):
         total = 0.0
         for s in seed_indices:
+            w_s = u_weights if shared_across_seeds else u_weights[seed_union_indices[s]]
             val = 0.0
             for a, w in weights.items():
-                val += w * _wf1_from_stats(stats[a][s], dlg_w)
+                val += w * score_fn(stats[a][s], w_s)
             total += val
         return total / float(len(seed_indices))
 
-    ones = np.ones(n_dlg, dtype=np.float64)
+    ones = np.ones(n_union, dtype=np.float64)
     point = _eval(ones, range(n_seeds))
     diffs = np.empty(n_draws, dtype=np.float64)
     for k in range(n_draws):
         seed_idx = rng.randint(0, n_seeds, size=n_seeds)
-        dlg_draws = rng.randint(0, n_dlg, size=n_dlg)
-        counts = np.bincount(dlg_draws, minlength=n_dlg).astype(np.float64)
+        if shared_across_seeds:
+            dlg_draws = rng.randint(0, n_union, size=n_union)
+            counts = np.bincount(dlg_draws, minlength=n_union).astype(np.float64)
+        else:
+            counts = _draw_union_counts(rng, n_union, seed_union_indices, seed_idx)
         diffs[k] = _eval(counts, seed_idx)
 
     lo, hi = np.percentile(diffs, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
@@ -272,17 +421,21 @@ def crossed_contrast_bootstrap_ci(records_by_arm, weights, n_draws=10000, alpha=
     return {'mean': float(point), 'ci_low': float(lo), 'ci_high': float(hi), 'se': se}
 
 
-def paired_dialogue_bootstrap_ci(records_a, records_b, n_draws=10000, alpha=0.05, seed=42):
+def paired_dialogue_bootstrap_ci(
+    records_a, records_b, n_draws=10000, alpha=0.05, seed=42, metric='wf1', label_names=None
+):
     return paired_contrast_bootstrap_ci(
         {'a': records_a, 'b': records_b}, {'a': 1.0, 'b': -1.0},
-        n_draws=n_draws, alpha=alpha, seed=seed,
+        n_draws=n_draws, alpha=alpha, seed=seed, metric=metric, label_names=label_names,
     )
 
 
-def crossed_bootstrap_ci(records_a, records_b, n_draws=10000, alpha=0.05, seed=42):
+def crossed_bootstrap_ci(
+    records_a, records_b, n_draws=10000, alpha=0.05, seed=42, metric='wf1', label_names=None
+):
     return crossed_contrast_bootstrap_ci(
         {'a': records_a, 'b': records_b}, {'a': 1.0, 'b': -1.0},
-        n_draws=n_draws, alpha=alpha, seed=seed,
+        n_draws=n_draws, alpha=alpha, seed=seed, metric=metric, label_names=label_names,
     )
 
 
@@ -1702,36 +1855,38 @@ def _is_dialogue_record_settings(settings_dict):
 
 
 def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000, arm_keys=None,
-                          dialogue_seed=None, resample_dialogues=True, seed_draw_width=None):
+                          dialogue_seed=None, resample_dialogues=True, seed_draw_width=None,
+                          metric='wf1', label_names=None):
     if arm_keys is None:
         arm_keys = ('F_11', 'F_01', 'F_10', 'F_00', 'T_01', 'T_10', 'T_00')
-    cells = align_dialogue_records({key: cells[key] for key in arm_keys})
+    aligned, arm_stats, score_fn = _prepare_metric_records_and_stats(
+        {key: cells[key] for key in arm_keys}, metric=metric, label_names=label_names
+    )
     rng = np.random.RandomState(seed)
     dialogue_rng = rng if dialogue_seed is None else np.random.RandomState(dialogue_seed)
-    n_seeds = len(cells[arm_keys[0]])
-    n_dlg = _num_dialogues(cells[arm_keys[0]][0])
-    n_classes = _infer_n_classes({k: cells[k] for k in arm_keys})
+    n_seeds = len(aligned[arm_keys[0]])
+    n_union, seed_union_indices, shared_across_seeds = _build_dialogue_union_index(aligned)
 
-    arm_tensors = {}
     point_scores = {}
-    ones = np.ones(n_dlg, dtype=np.float64)
+    arm_tensors = {}
     for ak in arm_keys:
-        tp_l, fp_l, fn_l, sup_l = [], [], [], []
-        seed_wf1s = []
-        for s in range(n_seeds):
-            st = _precompute_dialogue_stats(cells[ak][s], n_classes)
-            tp_l.append(st[0])
-            fp_l.append(st[1])
-            fn_l.append(st[2])
-            sup_l.append(st[3])
-            seed_wf1s.append(_wf1_from_stats(st, ones))
-        arm_tensors[ak] = (
-            np.stack(tp_l, axis=0),
-            np.stack(fp_l, axis=0),
-            np.stack(fn_l, axis=0),
-            np.stack(sup_l, axis=0),
-        )
-        point_scores[ak] = float(np.mean(seed_wf1s))
+        if shared_across_seeds:
+            ones = np.ones(n_union, dtype=np.float64)
+            point_scores[ak] = float(np.mean([score_fn(arm_stats[ak][s], ones) for s in range(n_seeds)]))
+            if metric == 'entity_f1':
+                arm_tensors[ak] = (
+                    np.stack([arm_stats[ak][s][0] for s in range(n_seeds)], axis=0),
+                    np.stack([arm_stats[ak][s][1] + arm_stats[ak][s][2] for s in range(n_seeds)], axis=0),
+                )
+            else:
+                arm_tensors[ak] = tuple(
+                    np.stack([arm_stats[ak][s][i] for s in range(n_seeds)], axis=0) for i in range(4)
+                )
+        else:
+            point_scores[ak] = float(np.mean([
+                score_fn(arm_stats[ak][s], np.ones(len(seed_union_indices[s]), dtype=np.float64))
+                for s in range(n_seeds)
+            ]))
 
     arm_boot = {ak: np.empty(n_draws, dtype=np.float64) for ak in arm_keys}
     done = 0
@@ -1745,31 +1900,61 @@ def _bootstrap_arm_scores(cells, n_draws, seed, crossed=True, chunk_size=1000, a
         else:
             seed_idx = np.broadcast_to(np.arange(n_seeds)[None, :], (bs, n_seeds))
         if resample_dialogues:
-            dlg_draws = dialogue_rng.randint(0, n_dlg, size=(bs, n_dlg))
-            dlg_w = np.zeros((bs, n_dlg), dtype=np.float64)
-            row_ids = np.repeat(np.arange(bs), n_dlg)
+            dlg_draws = dialogue_rng.randint(0, n_union, size=(bs, n_union))
+            dlg_w = np.zeros((bs, n_union), dtype=np.float64)
+            row_ids = np.repeat(np.arange(bs), n_union)
             np.add.at(dlg_w, (row_ids, dlg_draws.ravel()), 1.0)
+            if not shared_across_seeds:
+                for b in range(bs):
+                    active = set(int(x) for x in seed_idx[b])
+                    if any(dlg_w[b, seed_union_indices[s]].sum() == 0.0 for s in active):
+                        dlg_w[b] = _draw_union_counts(dialogue_rng, n_union, seed_union_indices, active)
         else:
-            dlg_w = np.ones((bs, n_dlg), dtype=np.float64)
+            dlg_w = np.ones((bs, n_union), dtype=np.float64)
 
         rows_bs = np.arange(bs)[:, None]
         for ak in arm_keys:
-            tp_t, fp_t, fn_t, sup_t = arm_tensors[ak]
-            tp_s = np.einsum('bd,sdc->bsc', dlg_w, tp_t)
-            fp_s = np.einsum('bd,sdc->bsc', dlg_w, fp_t)
-            fn_s = np.einsum('bd,sdc->bsc', dlg_w, fn_t)
-            sup_s = np.einsum('bd,sdc->bsc', dlg_w, sup_t)
-            denom = 2.0 * tp_s + fp_s + fn_s
-            f1 = np.where(denom > 0.0, 2.0 * tp_s / np.maximum(denom, 1e-12), 0.0)
-            wf1_bs = 100.0 * np.sum(sup_s * f1, axis=-1) / np.maximum(np.sum(sup_s, axis=-1), 1e-12)
-            arm_boot[ak][done:done + bs] = wf1_bs[rows_bs, seed_idx].mean(axis=1)
+            if shared_across_seeds:
+                if metric == 'entity_f1':
+                    tp_t, denom_t = arm_tensors[ak]
+                    tp_s = np.einsum('bd,sd->bs', dlg_w, tp_t)
+                    denom_s = np.einsum('bd,sd->bs', dlg_w, denom_t)
+                    score_bs = np.where(denom_s > 0.0, 200.0 * tp_s / np.maximum(denom_s, 1e-12), 0.0)
+                else:
+                    tp_t, fp_t, fn_t, sup_t = arm_tensors[ak]
+                    tp_s = np.einsum('bd,sdc->bsc', dlg_w, tp_t)
+                    fp_s = np.einsum('bd,sdc->bsc', dlg_w, fp_t)
+                    fn_s = np.einsum('bd,sdc->bsc', dlg_w, fn_t)
+                    sup_s = np.einsum('bd,sdc->bsc', dlg_w, sup_t)
+                    denom = 2.0 * tp_s + fp_s + fn_s
+                    f1 = np.where(denom > 0.0, 2.0 * tp_s / np.maximum(denom, 1e-12), 0.0)
+                    score_bs = 100.0 * np.sum(sup_s * f1, axis=-1) / np.maximum(np.sum(sup_s, axis=-1), 1e-12)
+            else:
+                score_bs = np.empty((bs, n_seeds), dtype=np.float64)
+                for s in range(n_seeds):
+                    w_s = dlg_w[:, seed_union_indices[s]]
+                    if metric == 'entity_f1':
+                        tp_a, gn_a, pn_a = arm_stats[ak][s]
+                        tp_s = w_s @ tp_a
+                        denom_s = w_s @ (gn_a + pn_a)
+                        score_bs[:, s] = np.where(denom_s > 0.0, 200.0 * tp_s / np.maximum(denom_s, 1e-12), 0.0)
+                    else:
+                        tp_a, fp_a, fn_a, sup_a = arm_stats[ak][s]
+                        tp_s = w_s @ tp_a
+                        fp_s = w_s @ fp_a
+                        fn_s = w_s @ fn_a
+                        sup_s = w_s @ sup_a
+                        denom = 2.0 * tp_s + fp_s + fn_s
+                        f1 = np.where(denom > 0.0, 2.0 * tp_s / np.maximum(denom, 1e-12), 0.0)
+                        score_bs[:, s] = 100.0 * np.sum(sup_s * f1, axis=-1) / np.maximum(np.sum(sup_s, axis=-1), 1e-12)
+            arm_boot[ak][done:done + bs] = score_bs[rows_bs, seed_idx].mean(axis=1)
         done += bs
     return point_scores, arm_boot
 
 
 def evaluate_protocol_uncertainty(settings, n_draws=10000, seed=42, threshold=0.15,
                                   probe_threshold=0.08, borderline_band=(0.10, 0.20), reference_offset=None,
-                                  extended=False, resample_dialogues=True):
+                                  extended=False, resample_dialogues=True, metric='wf1', label_names=None):
     """Replay Table 5 and Appendix D.5 on paired seed draws, with optional crossed dialogue resampling."""
     if not settings or n_draws < 2:
         raise ValueError('Protocol resampling requires settings and at least two draws')
@@ -1786,6 +1971,8 @@ def evaluate_protocol_uncertainty(settings, n_draws=10000, seed=42, threshold=0.
             cells[f'T:{k}'] = setting['T_singles'][k]
         setting_seed = seed + index
         dialogue_seed = setting_seed ^ 0x9E3779B9
+        setting_metric = setting.get('metric', metric)
+        setting_labels = setting.get('label_names', label_names)
         if extended:
             extra = setting['extended']
             if len(cells['J']) != 5 or len(extra['J']) != 15:
@@ -1802,10 +1989,12 @@ def evaluate_protocol_uncertainty(settings, n_draws=10000, seed=42, threshold=0.
             })
             _, extra_draws = _bootstrap_arm_scores(extra_cells, n_draws, setting_seed, arm_keys=tuple(extra_cells),
                                                   dialogue_seed=dialogue_seed, seed_draw_width=15,
-                                                  resample_dialogues=resample_dialogues)
+                                                  resample_dialogues=resample_dialogues,
+                                                  metric=setting_metric, label_names=setting_labels)
         pt, draws = _bootstrap_arm_scores(cells, n_draws, setting_seed, arm_keys=tuple(cells),
                                          dialogue_seed=dialogue_seed, seed_draw_width=15,
-                                         resample_dialogues=resample_dialogues)
+                                         resample_dialogues=resample_dialogues,
+                                         metric=setting_metric, label_names=setting_labels)
         prior = setting.get('reference_offset', reference_offset)
         structural = setting.get('keeps_param_count', True) and setting.get('shared_upstream_source', True)
         encoder = setting.get('encoder', 'frozen')
@@ -2556,18 +2745,18 @@ def filter_dialogue_subset(dialogue_records, subset_name):
 
 
 def _dialogue_confusion_tensor(arm_seeds, n_classes):
-    n_seeds = len(arm_seeds)
-    n_dlg = len(arm_seeds[0])
-    cms = np.zeros((n_seeds, n_dlg, n_classes, n_classes), dtype=np.float64)
-    for s in range(n_seeds):
-        for d, rec in enumerate(arm_seeds[s]):
+    cms_by_seed = []
+    for seed_records in arm_seeds:
+        cms = np.zeros((len(seed_records), n_classes, n_classes), dtype=np.float64)
+        for d, rec in enumerate(seed_records):
             if 'cm' in rec:
-                cms[s, d] = rec['cm']
+                cms[d] = rec['cm']
                 continue
             for yt, yp in zip(rec['labels'], rec['preds']):
                 if 0 <= yt < n_classes and 0 <= yp < n_classes:
-                    cms[s, d, yt, yp] += 1.0
-    return cms
+                    cms[d, yt, yp] += 1.0
+        cms_by_seed.append(cms)
+    return cms_by_seed
 
 
 def evaluate_subset_contrasts(records_by_arm, weights, n_classes=None, n_draws=10000, alpha=0.05, seed=42):
@@ -2576,10 +2765,14 @@ def evaluate_subset_contrasts(records_by_arm, weights, n_classes=None, n_draws=1
     records_by_arm = align_dialogue_records({a: records_by_arm[a] for a in arms})
     if n_classes is None:
         n_classes = _infer_n_classes({a: records_by_arm[a] for a in arms})
+    n_union, seed_union_indices, shared_across_seeds = _build_dialogue_union_index(records_by_arm)
 
-    reference = records_by_arm[arms[0]][0]
-    reference_subsets = [filter_dialogue_subset(reference, subset) for subset in ('emotion_shift', 'emotion_stable')]
-    overall_counts = _dialogue_confusion_tensor(reference_subsets, n_classes).sum(axis=(0, 1, 3))
+    reference_seeds = records_by_arm[arms[0]]
+    overall_counts = np.zeros(n_classes, dtype=np.float64)
+    for ref_seed in reference_seeds:
+        ref_subsets = [filter_dialogue_subset(ref_seed, subset) for subset in ('emotion_shift', 'emotion_stable')]
+        for cm_s in _dialogue_confusion_tensor(ref_subsets, n_classes):
+            overall_counts += cm_s.sum(axis=(0, 2))
     target_shares = overall_counts / max(overall_counts.sum(), 1.0)
 
     def _subset_pair(sub_pos, sub_neg):
@@ -2603,27 +2796,31 @@ def evaluate_subset_contrasts(records_by_arm, weights, n_classes=None, n_draws=1
         pos_cms = {a: _dialogue_confusion_tensor(pos_arms[a], n_classes) for a in arms}
         neg_cms = {a: _dialogue_confusion_tensor(neg_arms[a], n_classes) for a in arms}
         n_seeds = len(records_by_arm[arms[0]])
-        n_dlg = len(records_by_arm[arms[0]][0])
+        all_seeds = list(range(n_seeds))
         rng = np.random.RandomState(seed)
 
-        def _std_eval(cms_dict, dlg_w):
+        def _std_eval(cms_dict, u_w):
             vals = []
-            for s in range(n_seeds):
+            for s in all_seeds:
+                w_s = u_w if shared_across_seeds else u_w[seed_union_indices[s]]
                 val = 0.0
                 for a, w in weights.items():
-                    cm = np.tensordot(dlg_w, cms_dict[a][s], axes=(0, 0))
+                    cm = np.tensordot(w_s, cms_dict[a][s], axes=(0, 0))
                     val += float(w) * _standardize_cm_wf1(cm, target_shares)
                 vals.append(val)
             return float(np.mean(vals))
 
-        ones = np.ones(n_dlg, dtype=np.float64)
+        ones = np.ones(n_union, dtype=np.float64)
         std_pos_pt = _std_eval(pos_cms, ones)
         std_neg_pt = _std_eval(neg_cms, ones)
         std_diff_pt = std_pos_pt - std_neg_pt
         std_diffs = np.empty(n_draws, dtype=np.float64)
         for k in range(n_draws):
-            draws = rng.randint(0, n_dlg, size=n_dlg)
-            counts = np.bincount(draws, minlength=n_dlg).astype(np.float64)
+            if shared_across_seeds:
+                draws = rng.randint(0, n_union, size=n_union)
+                counts = np.bincount(draws, minlength=n_union).astype(np.float64)
+            else:
+                counts = _draw_union_counts(rng, n_union, seed_union_indices, all_seeds)
             std_diffs[k] = _std_eval(pos_cms, counts) - _std_eval(neg_cms, counts)
         s_lo, s_hi = np.percentile(std_diffs, [100.0 * alpha / 2.0, 100.0 * (1.0 - alpha / 2.0)])
 

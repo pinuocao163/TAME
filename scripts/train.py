@@ -1027,6 +1027,7 @@ def main():
         'test_wf1_raw': test_res.get('wf1_raw'),
         'valid_entity_f1_raw': valid_eval_res['entity_f1_raw'] if valid_eval_res is not None else None,
         'test_entity_f1_raw': test_res.get('entity_f1_raw'),
+        'label_names': list(train_loader.dataset.label_names) if getattr(train_loader.dataset, 'label_names', None) is not None else None,
         'test_mf1': test_res.get('mf1'),
         'test_mf1_raw': test_res.get('mf1_raw'),
         'test_acc': test_res.get('acc'),

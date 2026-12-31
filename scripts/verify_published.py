@@ -42,8 +42,11 @@ from scripts.train_pretrained_pubmed import (
 from src.diagnostics import inspect_structural_check
 from src.metrics import (
     additive_gradient_implied_all,
+    align_dialogue_records,
     check_calibration_protocol,
     crossed_bootstrap_ci,
+    crossed_contrast_bootstrap_ci,
+    entity_f1_from_windows,
     evaluate_band_sensitivity,
     evaluate_gray_zone_decision,
     evaluate_kpath_calibration,
@@ -52,8 +55,10 @@ from src.metrics import (
     extract_kpath_differences,
     load_arm_records,
     non_inferiority_test,
+    paired_contrast_bootstrap_ci,
     paired_dialogue_bootstrap_ci,
     tost_equivalence_test,
+    wf1_from_counts,
 )
 from src.models import DialogueActTransformer, TAMEDModel
 
@@ -526,6 +531,124 @@ def check_synthetic_bootstrap_pipeline():
     }
     boot = evaluate_protocol_uncertainty(specs, n_draws=50, seed=0)
     assert len(boot) > 0
+
+    # Per-seed validation split regression test (IEMOCAP 108/12 per seed, Appendix B.1):
+    # seeds 42..46 each draw 12 of 120 dialogues (0 common across all 5 seeds, union = 52).
+    all_120 = [f'Ses0{1 + i // 30}_{i:03d}' for i in range(120)]
+    val_ids_by_seed = []
+    for s in range(42, 47):
+        idx = sorted(range(len(all_120)), key=lambda i: all_120[i])
+        np.random.RandomState(s).shuffle(idx)
+        val_ids_by_seed.append([all_120[i] for i in idx[:12]])
+    assert len(set(val_ids_by_seed[0]) & set(val_ids_by_seed[1])) == 1
+    assert len(set.intersection(*map(set, val_ids_by_seed))) == 0
+    assert len(set.union(*map(set, val_ids_by_seed))) == 52
+
+    def _make_per_seed_arm(acc):
+        arm = []
+        for s_ids in val_ids_by_seed:
+            recs = []
+            for did in s_ids:
+                labels = [c for c in range(n_classes) for _ in range(5)]
+                preds = [y if rng.random() < acc else (y + 1) % n_classes for y in labels]
+                recs.append({'id': did, 'labels': labels, 'preds': preds, 'speakers': [i % 2 for i in range(len(labels))]})
+            arm.append(recs)
+        return arm
+
+    ps_arms = {
+        'J': _make_per_seed_arm(0.80),
+        'F_k': _make_per_seed_arm(0.73),
+        'T_all': _make_per_seed_arm(0.72),
+        'F_all': _make_per_seed_arm(0.68),
+    }
+    w_cal = {'J': 1.0, 'F_k': -1.0, 'T_all': -1.0, 'F_all': 1.0}
+    ps_paired = paired_contrast_bootstrap_ci(ps_arms, w_cal, n_draws=200, alpha=0.05, seed=0)
+    ps_crossed = crossed_contrast_bootstrap_ci(ps_arms, w_cal, n_draws=200, alpha=0.05, seed=0)
+    expected_ps_mean = float(np.mean([
+        sum(
+            w * wf1_from_counts(
+                [y for r in ps_arms[a][s] for y in r['labels']],
+                [p for r in ps_arms[a][s] for p in r['preds']],
+            )
+            for a, w in w_cal.items()
+        )
+        for s in range(n_seeds)
+    ]))
+    assert _approx(ps_paired['mean'], expected_ps_mean, 1e-9)
+    assert _approx(ps_crossed['mean'], expected_ps_mean, 1e-9)
+    assert ps_paired['se'] > 0.0 and ps_paired['ci_low'] <= ps_paired['mean'] <= ps_paired['ci_high']
+    # Within-seed arm ID mismatch must still fail loudly.
+    bad_arms = {**ps_arms, 'F_k': [list(s) for s in ps_arms['F_k']]}
+    bad_arms['F_k'][2] = [{**bad_arms['F_k'][2][0], 'id': 'MISMATCH_ID'}, *bad_arms['F_k'][2][1:]]
+    try:
+        align_dialogue_records(bad_arms)
+        raise AssertionError('Expected ValueError for within-seed dialogue ID mismatch')
+    except ValueError:
+        pass
+
+    # CoNLL-2003 sentence-level entity F1 bootstrap regression test (Table 20):
+    # includes multi-window sentences with a BIO entity span crossing the 128-token boundary.
+    bio_tags = ['O', 'B-PER', 'I-PER', 'B-ORG', 'I-ORG', 'B-LOC', 'I-LOC', 'B-MISC', 'I-MISC']
+
+    def _make_ner_arm(drop_boundary_prob, drop_entity_prob):
+        arm = []
+        for _ in range(n_seeds):
+            recs = []
+            for sid in range(18):
+                # Multi-window sentence on even sid: B-PER at end of window 0, I-PER at start of window 1.
+                if sid % 2 == 0:
+                    g0 = [0, 1, 2, 0, 3, 4, 0, 1]
+                    g1 = [2, 0, 5, 0, 7, 8, 0]
+                    p0 = list(g0)
+                    p1 = list(g1)
+                    if rng.random() < drop_boundary_prob:
+                        p1[0] = 0  # break I-PER continuation across the window boundary
+                    if rng.random() < drop_entity_prob:
+                        p0[4] = 0  # drop B-ORG
+                    recs.append({'id': (f'sent_{sid}', 0), 'labels': g0, 'preds': p0})
+                    recs.append({'id': (f'sent_{sid}', 128), 'labels': g1, 'preds': p1})
+                else:
+                    g0 = [0, 5, 6, 0, 1, 0, 3, 4, 0]
+                    p0 = list(g0)
+                    if rng.random() < drop_entity_prob:
+                        p0[1] = 0
+                    recs.append({'id': (f'sent_{sid}', 0), 'labels': g0, 'preds': p0})
+            arm.append(recs)
+        return arm
+
+    ner_arms = {
+        'J': _make_ner_arm(0.05, 0.05),
+        'F_k': _make_ner_arm(0.45, 0.35),
+        'T_all': _make_ner_arm(0.30, 0.25),
+        'F_all': _make_ner_arm(0.65, 0.55),
+    }
+    ner_ef1 = paired_contrast_bootstrap_ci(
+        ner_arms, w_cal, n_draws=200, alpha=0.05, seed=0, metric='entity_f1', label_names=bio_tags
+    )
+    ner_ef1_crossed = crossed_contrast_bootstrap_ci(
+        ner_arms, w_cal, n_draws=200, alpha=0.05, seed=0, metric='entity_f1', label_names=bio_tags
+    )
+    ner_wf1 = paired_contrast_bootstrap_ci(ner_arms, w_cal, n_draws=200, alpha=0.05, seed=0, metric='wf1')
+    expected_ef1_mean = float(np.mean([
+        sum(w * entity_f1_from_windows(ner_arms[a][s], bio_tags) for a, w in w_cal.items())
+        for s in range(n_seeds)
+    ]))
+    assert _approx(ner_ef1['mean'], expected_ef1_mean, 1e-9)
+    assert _approx(ner_ef1_crossed['mean'], expected_ef1_mean, 1e-9)
+    assert ner_ef1['se'] > 0.0 and ner_ef1['ci_low'] <= ner_ef1['mean'] <= ner_ef1['ci_high']
+    assert abs(ner_ef1['mean'] - ner_wf1['mean']) > 0.5, 'Expected entity_f1 and token wf1 contrasts to differ'
+    ner_boot = evaluate_protocol_uncertainty(
+        {'conll_synth': {
+            'J': ner_arms['J'], 'F_all': ner_arms['F_all'], 'T_all': ner_arms['T_all'],
+            'F_singles': {'layer_1': ner_arms['F_k'], 'layer_2': _make_ner_arm(0.20, 0.15)},
+            'T_singles': {'layer_1': _make_ner_arm(0.25, 0.20), 'layer_2': _make_ner_arm(0.15, 0.10)},
+            'keeps_param_count': True, 'shared_upstream_source': True,
+            'metric': 'entity_f1', 'label_names': bio_tags,
+        }},
+        n_draws=40, seed=0,
+    )
+    assert len(ner_boot) > 0
+
     return {
         'note': 'SYNTHETIC PIPELINE SELF-TEST ONLY (not paper experimental data)',
         'export_roundtrip_ok': True,
@@ -533,6 +656,8 @@ def check_synthetic_bootstrap_pipeline():
         'crossed_ci_ok': True,
         'ni_and_tost_ok': True,
         'protocol_bootstrap_ok': True,
+        'per_seed_validation_split_bootstrap_ok': True,
+        'conll_entity_f1_bootstrap_ok': True,
     }
 
 

@@ -14,9 +14,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from src.diagnostics import inspect_structural_check, profile_model
 from src.metrics import (
+    _build_dialogue_union_index,
     _infer_n_classes,
     _num_dialogues,
     _precompute_dialogue_stats,
+    _prepare_metric_records_and_stats,
     _wf1_from_stats,
     align_dialogue_records,
     bonferroni_alpha,
@@ -107,19 +109,41 @@ def export_confusion_matrices(dialogue_paths, n_classes, out_dir, seeds=None):
     return {'out_dir': out_dir, 'n_seeds': len(dialogue_paths), **counts_payload}
 
 
+def _parse_label_names(spec):
+    if not spec:
+        return None
+    p = Path(spec)
+    if p.exists():
+        payload = json.loads(p.read_text(encoding='utf-8'))
+        if isinstance(payload, dict):
+            return payload.get('label_names')
+        return list(payload)
+    return [s.strip() for s in str(spec).split(',') if s.strip()]
+
+
 def cmd_compare(args):
     arm_a = load_arm_records(args.arm_a)
     arm_b = load_arm_records(args.arm_b)
+    metric = getattr(args, 'metric', 'wf1')
+    label_names = _parse_label_names(getattr(args, 'label_names', None))
     alpha = bonferroni_alpha(0.05, args.bonferroni_m) if args.bonferroni_m > 1 else 0.05
-    paired = paired_dialogue_bootstrap_ci(arm_a, arm_b, n_draws=args.draws, alpha=alpha, seed=args.seed)
-    crossed = crossed_bootstrap_ci(arm_a, arm_b, n_draws=args.draws, alpha=alpha, seed=args.seed)
-    out = {'alpha': alpha, 'paired': paired, 'crossed': crossed}
+    paired = paired_dialogue_bootstrap_ci(
+        arm_a, arm_b, n_draws=args.draws, alpha=alpha, seed=args.seed, metric=metric, label_names=label_names
+    )
+    crossed = crossed_bootstrap_ci(
+        arm_a, arm_b, n_draws=args.draws, alpha=alpha, seed=args.seed, metric=metric, label_names=label_names
+    )
+    out = {'alpha': alpha, 'metric': metric, 'paired': paired, 'crossed': crossed}
     if args.ni_margin is not None:
         out['non_inferiority_paired'] = non_inferiority_test(paired, margin=args.ni_margin)
         out['non_inferiority_crossed'] = non_inferiority_test(crossed, margin=args.ni_margin)
     if args.tost_margin is not None:
-        paired_90 = paired_dialogue_bootstrap_ci(arm_a, arm_b, n_draws=args.draws, alpha=0.10, seed=args.seed)
-        crossed_90 = crossed_bootstrap_ci(arm_a, arm_b, n_draws=args.draws, alpha=0.10, seed=args.seed)
+        paired_90 = paired_dialogue_bootstrap_ci(
+            arm_a, arm_b, n_draws=args.draws, alpha=0.10, seed=args.seed, metric=metric, label_names=label_names
+        )
+        crossed_90 = crossed_bootstrap_ci(
+            arm_a, arm_b, n_draws=args.draws, alpha=0.10, seed=args.seed, metric=metric, label_names=label_names
+        )
         out['tost_paired'] = tost_equivalence_test(paired_90, margin=args.tost_margin)
         out['tost_crossed'] = tost_equivalence_test(crossed_90, margin=args.tost_margin)
     return out
@@ -137,16 +161,30 @@ def load_contrast(arms_json, weights_json):
 
 def cmd_compare_contrast(args):
     records_by_arm, weights = load_contrast(args.arms_json, args.weights_json)
+    metric = getattr(args, 'metric', 'wf1')
+    label_names = _parse_label_names(getattr(args, 'label_names', None))
     alpha = bonferroni_alpha(0.05, args.bonferroni_m) if args.bonferroni_m > 1 else 0.05
-    paired = paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=args.draws, alpha=alpha, seed=args.seed)
-    crossed = crossed_contrast_bootstrap_ci(records_by_arm, weights, n_draws=args.draws, alpha=alpha, seed=args.seed)
-    out = {'alpha': alpha, 'weights': weights, 'paired': paired, 'crossed': crossed}
+    paired = paired_contrast_bootstrap_ci(
+        records_by_arm, weights, n_draws=args.draws, alpha=alpha, seed=args.seed,
+        metric=metric, label_names=label_names,
+    )
+    crossed = crossed_contrast_bootstrap_ci(
+        records_by_arm, weights, n_draws=args.draws, alpha=alpha, seed=args.seed,
+        metric=metric, label_names=label_names,
+    )
+    out = {'alpha': alpha, 'metric': metric, 'weights': weights, 'paired': paired, 'crossed': crossed}
     if args.ni_margin is not None:
         out['non_inferiority_paired'] = non_inferiority_test(paired, margin=args.ni_margin)
         out['non_inferiority_crossed'] = non_inferiority_test(crossed, margin=args.ni_margin)
     if args.tost_margin is not None:
-        paired_90 = paired_contrast_bootstrap_ci(records_by_arm, weights, n_draws=args.draws, alpha=0.10, seed=args.seed)
-        crossed_90 = crossed_contrast_bootstrap_ci(records_by_arm, weights, n_draws=args.draws, alpha=0.10, seed=args.seed)
+        paired_90 = paired_contrast_bootstrap_ci(
+            records_by_arm, weights, n_draws=args.draws, alpha=0.10, seed=args.seed,
+            metric=metric, label_names=label_names,
+        )
+        crossed_90 = crossed_contrast_bootstrap_ci(
+            records_by_arm, weights, n_draws=args.draws, alpha=0.10, seed=args.seed,
+            metric=metric, label_names=label_names,
+        )
         out['tost_paired'] = tost_equivalence_test(paired_90, margin=args.tost_margin)
         out['tost_crossed'] = tost_equivalence_test(crossed_90, margin=args.tost_margin)
     return out
@@ -522,7 +560,10 @@ def cmd_protocol_bootstrap(args):
     extended = any('extended' in setting for setting in specs.values())
     if extended and not all('extended' in setting for setting in specs.values()):
         raise ValueError('For a mixed-seed comparison, supply the extended arms for every setting')
-    kwargs = dict(n_draws=args.draws, seed=args.seed, reference_offset=args.probe_first_offset, extended=extended)
+    kwargs = dict(
+        n_draws=args.draws, seed=args.seed, reference_offset=args.probe_first_offset, extended=extended,
+        metric=getattr(args, 'metric', 'wf1'), label_names=_parse_label_names(getattr(args, 'label_names', None)),
+    )
     result = evaluate_protocol_uncertainty(specs, **kwargs)
     result['seed_only'] = evaluate_protocol_uncertainty(specs, resample_dialogues=False, **kwargs)
     return result
@@ -841,44 +882,48 @@ def cmd_loo(args):
     else:
         records = {'a': load_arm_records(args.arm_a), 'b': load_arm_records(args.arm_b)}
         contrast = {'a': 1.0, 'b': -1.0}
-    arms = align_dialogue_records(records)
+    metric = getattr(args, 'metric', 'wf1')
+    label_names = _parse_label_names(getattr(args, 'label_names', None))
+    arms, stats, score_fn = _prepare_metric_records_and_stats(records, metric=metric, label_names=label_names)
     first_arm = next(iter(arms.values()))
     n_seeds = len(first_arm)
-    n_dlg = _num_dialogues(first_arm[0])
-    n_classes = _infer_n_classes(arms)
-    stats = {arm: [_precompute_dialogue_stats(s, n_classes) for s in seeds] for arm, seeds in arms.items()}
+    n_union, seed_union_indices, shared_across_seeds = _build_dialogue_union_index(arms)
 
-    def _mean_gap(seed_ids, dlg_ids):
-        w = np.zeros(n_dlg, dtype=np.float64)
-        w[dlg_ids] = 1.0
-        vals = [
-            sum(weight * _wf1_from_stats(stats[arm][s], w) for arm, weight in contrast.items())
-            for s in seed_ids
-        ]
+    def _mean_gap(seed_ids, keep_union_ids):
+        u_w = np.zeros(n_union, dtype=np.float64)
+        u_w[keep_union_ids] = 1.0
+        vals = []
+        for s in seed_ids:
+            w_s = u_w if shared_across_seeds else u_w[seed_union_indices[s]]
+            vals.append(sum(weight * score_fn(stats[arm][s], w_s) for arm, weight in contrast.items()))
         return float(np.mean(vals))
 
     all_seeds = list(range(n_seeds))
-    all_dlgs = list(range(n_dlg))
+    all_units = list(range(n_union))
     if args.unit == 'seed':
         if n_seeds < 2:
             raise ValueError('Leaving out a seed requires at least two seeds')
-        gaps = [_mean_gap([s for s in all_seeds if s != drop], all_dlgs) for drop in all_seeds]
+        gaps = [_mean_gap([s for s in all_seeds if s != drop], all_units) for drop in all_seeds]
     elif args.group_json:
         with open(args.group_json, 'r', encoding='utf-8') as f:
             group_map = json.load(f)
-        dialogue_groups = [group_map[str(rec['id'])] for rec in first_arm[0]]
+        if shared_across_seeds:
+            unit_ids = [str(rec['id']) for rec in first_arm[0]]
+        else:
+            unit_ids = sorted({str(rec['id']) for recs in first_arm for rec in recs})
+        dialogue_groups = [group_map[uid] for uid in unit_ids]
         groups = set(dialogue_groups)
         if len(groups) < 2:
             raise ValueError('Leaving out a group requires at least two groups')
         gaps = [
-            _mean_gap(all_seeds, [d for d in all_dlgs if dialogue_groups[d] != g])
+            _mean_gap(all_seeds, [d for d in all_units if dialogue_groups[d] != g])
             for g in groups
         ]
     else:
-        if n_dlg < 2:
+        if n_union < 2:
             raise ValueError('Leaving out a dialogue requires at least two dialogues')
-        gaps = [_mean_gap(all_seeds, [d for d in all_dlgs if d != drop]) for drop in all_dlgs]
-    return {'unit': args.unit, 'min': float(min(gaps)), 'max': float(max(gaps)), 'n_units': len(gaps)}
+        gaps = [_mean_gap(all_seeds, [d for d in all_units if d != drop]) for drop in all_units]
+    return {'unit': args.unit, 'metric': metric, 'min': float(min(gaps)), 'max': float(max(gaps)), 'n_units': len(gaps)}
 
 
 def cmd_pool(args):
@@ -965,6 +1010,8 @@ def parse_args():
     p_cmp.add_argument('--ni-margin', type=float, default=None)
     p_cmp.add_argument('--tost-margin', type=float, default=None)
     p_cmp.add_argument('--seed', type=int, default=42)
+    p_cmp.add_argument('--metric', default='wf1', choices=['wf1', 'entity_f1'])
+    p_cmp.add_argument('--label-names', default=None, help='JSON path or comma-separated BIO tag names for --metric entity_f1')
 
     p_cc = sub.add_parser('compare-contrast')
     p_cc.add_argument('--arms-json', required=True)
@@ -974,6 +1021,8 @@ def parse_args():
     p_cc.add_argument('--ni-margin', type=float, default=None)
     p_cc.add_argument('--tost-margin', type=float, default=None)
     p_cc.add_argument('--seed', type=int, default=42)
+    p_cc.add_argument('--metric', default='wf1', choices=['wf1', 'entity_f1'])
+    p_cc.add_argument('--label-names', default=None, help='JSON path or comma-separated BIO tag names for --metric entity_f1')
 
     p_rec = sub.add_parser('recovery-accounts')
     p_rec.add_argument('--input-json', default=None)
@@ -1034,6 +1083,8 @@ def parse_args():
     p_protocol_boot.add_argument('--draws', type=int, default=10000)
     p_protocol_boot.add_argument('--seed', type=int, default=42)
     p_protocol_boot.add_argument('--probe-first-offset', type=float, help='Use an established prior offset in each draw')
+    p_protocol_boot.add_argument('--metric', default='wf1', choices=['wf1', 'entity_f1'])
+    p_protocol_boot.add_argument('--label-names', default=None, help='JSON path or comma-separated BIO tag names for --metric entity_f1')
 
     p_design = sub.add_parser('design-summary')
     p_design.add_argument('--input-json', default=str(REPO_ROOT / 'results' / 'table12_table18_designs.json'))
@@ -1056,6 +1107,8 @@ def parse_args():
     p_loo.add_argument('--weights-json')
     p_loo.add_argument('--unit', default='dialogue', choices=['dialogue', 'seed'])
     p_loo.add_argument('--group-json', default=None)
+    p_loo.add_argument('--metric', default='wf1', choices=['wf1', 'entity_f1'])
+    p_loo.add_argument('--label-names', default=None, help='JSON path or comma-separated BIO tag names for --metric entity_f1')
 
     p_pool = sub.add_parser('pool')
     p_pool.add_argument('--estimates-json', required=True)

@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import pickle
 import subprocess
 import sys
 from itertools import combinations
@@ -649,8 +650,28 @@ def run_calibrated_suite(args, seeds, defaults):
                 gray_zone_info['extra_runs'] = gray_zone_extra_runs
         pathway_se = None
         use_adaptive_band = not getattr(args, 'fixed_band', False)
+        boot_metric = 'entity_f1' if args.dataset == 'CoNLL2003' else 'wf1'
+        boot_label_names = None
         if use_adaptive_band and structural['structural_pass'] and rec_all is not None:
             # Compute paired bootstrap SE s_hat_k of calibrated cost Rel(k) - Rec(S_all) = J - F_k - (T_all - F_all)
+            # using entity-level F1 for CoNLL-2003 (Table 20) and W-F1 otherwise.
+            if boot_metric == 'entity_f1':
+                intact_tag = intact[0][intact[0].index('--run-name') + 1]
+                intact_json = Path(args.output_dir) / f'{intact_tag}.json'
+                if intact_json.exists():
+                    boot_label_names = json.loads(intact_json.read_text(encoding='utf-8')).get('label_names')
+                if boot_label_names is None:
+                    ds_cfg = args.dataset_configs['CoNLL2003']
+                    if '--data-path' in intact[0]:
+                        conll_path = intact[0][intact[0].index('--data-path') + 1]
+                    else:
+                        conll_path = str(Path(args.data_dir) / ds_cfg['pickle_name'])
+                    if Path(conll_path).exists():
+                        with open(conll_path, 'rb') as f:
+                            boot_label_names = pickle.load(f).get('label_names')
+                if not boot_label_names:
+                    raise ValueError('CoNLL2003 adaptive band requires label_names for entity-level F1 bootstrap')
+
             def _dlg_paths(cmds):
                 suffix = '_valid_dialogues.pk' if decision_split == 'valid' else '_dialogues.pk'
                 return [str(Path(args.output_dir) / f"{c[c.index('--run-name') + 1]}{suffix}") for c in cmds]
@@ -666,7 +687,9 @@ def run_calibrated_suite(args, seeds, defaults):
                         continue
                     arms_k = {**arms_common, 'F_k': load_arm_records(_dlg_paths(fixed[key]))}
                     ci_k = paired_contrast_bootstrap_ci(
-                        arms_k, {'J': 1.0, 'F_k': -1.0, 'T_all': -1.0, 'F_all': 1.0}, n_draws=10000, alpha=0.05, seed=42
+                        arms_k, {'J': 1.0, 'F_k': -1.0, 'T_all': -1.0, 'F_all': 1.0},
+                        n_draws=10000, alpha=0.05, seed=42,
+                        metric=boot_metric, label_names=boot_label_names,
                     )
                     pathway_se[key] = ci_k['se']
             except FileNotFoundError:
@@ -803,6 +826,7 @@ def run_calibrated_suite(args, seeds, defaults):
     report = {
         'decision_split': decision_split, 'seeds': list(seeds), 'structural': structural,
         'strategy': args.protocol_strategy, 'decision_threshold': threshold, 'protocol': plan,
+        'adaptive_band_metric': boot_metric if not getattr(args, 'fixed_band', False) else None,
         'calibration_accepted': calibrated if plan else None,
         'extra_probe_checks': extra_checks,
         'all_off_reliance': baseline - fixed_scores['all'] if 'all' in fixed_scores else None,
